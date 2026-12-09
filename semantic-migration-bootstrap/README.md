@@ -1,27 +1,49 @@
 # Semantic Migration Bootstrap
 
-Move a Power BI semantic layer (models, measures, reports) and the business documents that define it into Databricks-native semantics: **metric views, Pages, domains, Genie Agents and Unity Catalog security**. The kit does the mechanical part (collect, stage, parse, inventory) in one notebook, then hands off to **Genie Code** with a phase-by-phase playbook for the judgment part: assess, map, profile, convert, validate.
+**Turn a Power BI semantic layer, and the documents that define it, into Databricks-native semantics**: [metric views](https://docs.databricks.com/aws/en/uc-semantics/metric-views/), [Pages and domains](https://docs.databricks.com/aws/en/uc-semantics/), [Genie Agents](https://docs.databricks.com/aws/en/genie-agents/) and Unity Catalog security. One notebook does the mechanical part (collect, stage, parse, inventory). [Genie Code](https://docs.databricks.com/aws/en/genie-code/skills/) does the judgment part with a phase-by-phase playbook: assess, map, profile, build, reconcile.
 
-It follows the Genie Ontology Readiness method: one source per metric view, metadata at every level, one Genie Agent per domain, one measure validated at a time, benchmarks re-run after every change. Progress is measured with the **Genie Ontology Readiness Assessment** notebook in this toolkit.
+> Part of the [Genie Ontology Toolkit](../README.md). The [Genie Ontology Readiness Assessment](../genie-readiness-notebook/) sets the baseline before you start and measures each migration wave after it.
 
-## How it works
+```mermaid
+flowchart LR
+    subgraph SRC["Your sources"]
+        V["UC volumes"]
+        W["Workspace /<br/>Git folders"]
+        SP["SharePoint"]
+    end
+    SRC --> B["<b>00_bootstrap</b><br/>stage, parse,<br/>inventory"]
+    RA[("Readiness<br/>baseline")] -.-> B
+    B --> T[("smb_* inventory tables<br/>+ corpus snapshot")]
+    B --> K["Project folder<br/>KICKOFF.md"]
+    T --> G["<b>Genie Code</b><br/>6-phase playbook"]
+    K --> G
+    G -->|after your approval| U["Metric views, Pages,<br/>domains, Genie Agents,<br/>row filters and masks"]
+    U -.->|re-assess| RA
+```
 
 | Step | Who | You end with |
 | --- | --- | --- |
-| 1. Bootstrap | `00_bootstrap` notebook (about 5 minutes) | A staged, read-only snapshot of every source file, inventory tables in a staging schema, a project folder, and the Genie Code skill installed |
-| 2. Assess and map | Genie Code, Prompts 1-3 of `KICKOFF.md` | Inventory, triage, source resolution, domain proposal, collision register, mapping, profiling evidence. Proposals only |
-| 3. Convert and validate | Genie Code, Prompts 4-6, after your approval | Metric views created and reconciled one measure at a time, Pages and Genie Agent drafts, benchmarks, migration package |
+| 1. Bootstrap | `00_bootstrap` notebook, about 5 minutes | A read-only snapshot of every source file, inventory tables in a staging schema, a project folder, and the Genie Code skill installed |
+| 2. Assess and map | Genie Code, Prompts 1-3 of `KICKOFF.md` | Inventory, triage, source resolution, domains, collision register, mapping, profiling evidence. **Proposals only** |
+| 3. Build and validate | Genie Code, Prompts 4-6, after your approval | Metric views reconciled one measure at a time, Pages, Genie Agents with benchmarks, a migration package |
 
-Nothing is created in Unity Catalog (other than the staging schema and volume) until you approve a wave in the conversation.
+Nothing is created in Unity Catalog (beyond the staging schema and volume) until you approve a wave in the conversation.
+
+### When to use this, and when the built-in import is enough
+
+Genie Code can already [import a single `.pbit` or `.tmdl` file](https://docs.databricks.com/aws/en/dashboards/manage/import-bi/) into metric views and an AI/BI dashboard. This kit builds on the same Genie Code translation skill and adds what an enterprise migration needs on top: a whole-corpus inventory, glossary extraction, steward review gates, join profiling, security mapping, reconciliation and readiness tracking.
+
+| Situation | Use |
+| --- | --- |
+| One report, quick conversion, no governance review | Built-in import (`/importBI` in Genie Code) |
+| Many models and reports, overlapping measures, glossaries in SharePoint, stewards to sign off, RLS to re-home, a readiness bar to hit | This kit |
 
 ## Quick start
 
-1. Clone or import this folder into the workspace. Attach `00_bootstrap` to **serverless** or a UC cluster (DBR 17.3 LTS+ if you use SharePoint; DBR 13.3+ otherwise).
-2. **Run all** once. The widgets appear and the run stops with a list of what is missing.
-3. Fill in widgets 01-03 and at least one source (05, or 06 + 07). Optionally 08-09. **Run all** again.
-4. Open `KICKOFF.md` in the project folder (linked at the end of the run), open Genie Code, and paste **Prompt 1**.
-
-Recommended before step 4: run the Genie Ontology Readiness Assessment notebook on your data catalogs with output to the same staging schema, then re-run the bootstrap. The baseline is then recorded in the project folder and used to prioritise.
+1. **Baseline (recommended).** Run the [Genie Ontology Readiness Assessment](../genie-readiness-notebook/) on the catalogs your reports read from, with `output_schema` set to your staging schema (for example `main.semantic_migration`).
+2. **Attach** `00_bootstrap` to **serverless** or a UC cluster (DBR 17.3 LTS+ for SharePoint, 13.3+ otherwise) and **Run all** once. The widgets appear and the run stops with a list of what is missing.
+3. **Fill in** widgets 01-03 (same staging catalog and schema as step 1) and at least one source (05, or 06 + 07). Optionally 08-09. **Run all** again.
+4. **Open** `KICKOFF.md` in the project folder (linked at the end of the run), open Genie Code, and paste **Prompt 1**. Work through one wave of data products at a time; re-run the assessment on the target catalog after each wave.
 
 ## Providing sources
 
@@ -32,18 +54,18 @@ Mix any of these in one run; each becomes a numbered source (`src_01`, `src_02`,
 | A Unity Catalog volume | Put the path in **05**, e.g. `/Volumes/main/bi/exports/finance` |
 | A workspace or Git folder | Put the path in **05**, e.g. `/Workspace/Shared/powerbi/Finance` |
 | SharePoint (site, library, folder or file URL) | Put the URLs in **06** and a Unity Catalog SharePoint connection in **07**. The notebook reads them through the connection (`binaryFile` reader) and stages copies |
-| SharePoint, no connection yet | Either ask an admin to create one (see [Ingest files from SharePoint](https://docs.databricks.com/aws/en/ingestion/sharepoint/)), download the files into a volume, or enable the **Microsoft 365** connector in Genie Code (Customizations > Connectors) so Genie Code can read the documents directly during the assessment |
+| SharePoint, no connection yet | Ask an admin to create one ([Ingest files from SharePoint](https://docs.databricks.com/aws/en/ingestion/sharepoint/)), download the files into a volume, or enable the **Microsoft 365** connector in Genie Code (Customizations > Connectors) so Genie Code can read the documents directly during the assessment |
 
 ### Power BI formats
 
 | Format | Model (tables, measures, relationships, RLS) | Report (pages, visuals, fields used) |
 | --- | --- | --- |
-| Power BI Project (PBIP) with TMDL (`*.SemanticModel/definition/*.tmdl`) | Yes | Yes (PBIR `*.Report/definition/pages/...`) |
+| [Power BI Project (PBIP)](https://learn.microsoft.com/en-us/power-bi/developer/projects/projects-overview) with [TMDL](https://learn.microsoft.com/en-us/analysis-services/tmdl/tmdl-overview) (`*.SemanticModel/definition/*.tmdl`) | Yes | Yes ([PBIR](https://learn.microsoft.com/en-us/power-bi/developer/embedded/projects-enhanced-report-format) `*.Report/definition/pages/...`) |
 | PBIP with `model.bim`, or a standalone `.bim` | Yes | Yes (legacy `report.json`) |
 | `.pbit` template | Yes | Yes |
 | `.pbix` | **No**: the model is compressed. Save as `.pbit` or PBIP in Power BI Desktop | Yes |
 
-Tableau (`.twb`, `.tds`), LookML (`.lkml`), dbt semantic YAML and SQL files are staged and classified; Genie Code reads them directly during the assessment. Documents (`.md`, `.txt`, `.html`, `.csv`, SharePoint pages) are extracted as text; `.pdf`, `.docx` and `.pptx` are extracted when **12** is `ai_parse`.
+Tableau (`.twb`, `.tds`), LookML (`.lkml`), dbt semantic YAML and SQL files are staged and classified; Genie Code reads them directly during the assessment. Documents (`.md`, `.txt`, `.html`, `.csv`, SharePoint pages) are extracted as text; `.pdf`, `.docx` and `.pptx` are extracted with [`ai_parse_document`](https://docs.databricks.com/aws/en/sql/language-manual/functions/ai_parse_document/) when **12** is `ai_parse`.
 
 ## Widgets
 
@@ -112,3 +134,12 @@ semantic-migration-bootstrap/
 | SharePoint read failed | Check the connection grant and scope, the URL type (site, library, folder or file), and that the compute is DBR 17.3 LTS+ or serverless |
 | Genie Code does not follow the method | Start the prompt with "Load the uc-semantic-shape-migration skill first", and check the skill folder from widget 13 |
 | Readiness baseline "not found" | Run the readiness notebook with its output schema set to the staging schema, then re-run the bootstrap |
+
+## Learn more
+
+* [Unity Catalog metric views](https://docs.databricks.com/aws/en/uc-semantics/metric-views/) and the [YAML reference](https://docs.databricks.com/aws/en/uc-semantics/metric-views/yaml-reference/)
+* [Agent metadata in metric views](https://docs.databricks.com/aws/en/uc-semantics/agent-metadata/): synonyms, display names, formats
+* [Domains and subdomains](https://docs.databricks.com/aws/en/uc-semantics/domains/) and [Unity Catalog semantics](https://docs.databricks.com/aws/en/uc-semantics/) (Pages, certification)
+* [Curate an effective Genie Agent](https://docs.databricks.com/aws/en/genie-agents/best-practices/) and [benchmarks](https://docs.databricks.com/aws/en/genie-agents/monitor/)
+* [Import BI files using Genie Code](https://docs.databricks.com/aws/en/dashboards/manage/import-bi/) and [Extend Genie Code with agent skills](https://docs.databricks.com/aws/en/genie-code/skills/)
+* [Ingest files from SharePoint](https://docs.databricks.com/aws/en/ingestion/sharepoint/)

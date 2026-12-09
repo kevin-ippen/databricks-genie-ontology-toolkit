@@ -21,7 +21,7 @@ The migration is only as good as these inputs. Fill what you can in the project 
 * `kpi_catalog.csv`: the KPIs in scope, with business and technical definitions, domain and subdomain, dimensions, single source of truth, and owners.
 * `stewardship_register.csv`: definition owner, steward and custodian per domain or asset.
 * `reference_questions.csv`: a handful of real questions per KPI with known answers (from the current reports). These become the reconciliation set and the Genie benchmarks.
-* Run the **Genie Ontology Readiness Assessment** notebook (in this kit's toolkit) on {{DATA_CATALOGS}} with output to `{{STAGING_SCHEMA}}`, then re-run the bootstrap so the baseline is recorded.
+* Run the **Genie Ontology Readiness Assessment** notebook (`genie-readiness-notebook/` in this repo) on {{DATA_CATALOGS}} with `output_schema = {{STAGING_SCHEMA}}`, then re-run the bootstrap so the baseline is recorded. Re-run it on the target catalog after each wave (Prompt 6).
 
 ---
 

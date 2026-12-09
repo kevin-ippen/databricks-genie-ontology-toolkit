@@ -1,23 +1,36 @@
 # Genie Ontology Readiness Assessment
 
-A single Databricks notebook that tells you how ready one or more Unity Catalog catalogs are for Genie, and what to fix first. It is the notebook edition of the Genie Ontology Readiness app (`databricks-solutions/genie-ontology-readiness`), for workspaces that can't run Databricks Apps.
+**How ready is this catalog for Genie, and what should we fix first?** One notebook answers that for one or more Unity Catalog catalogs, in a few minutes, from metadata only. It is the notebook edition of the Genie Ontology Readiness app, for workspaces that can't run Databricks Apps.
 
-It reads metadata only, never table data, and gives two independent scores:
+> Part of the [Genie Ontology Toolkit](../README.md). Run it **before** a migration to set the baseline, and **after each wave** of the [Semantic Migration Bootstrap](../semantic-migration-bootstrap/) to prove the gaps closed.
+
+It gives two independent scores, because a catalog can have a comment on everything (good coverage) and still not say what a row is, what currency an amount is in, or which of three "revenue" measures to use (poor quality):
 
 | Score | Question it answers | Built from |
 | --- | --- | --- |
 | **Coverage** | Do the tables people rely on have the foundations Genie needs? | 7 weighted pillars, scored on a focus set of gold and most-used tables |
 | **Semantic quality** | Is that documentation good enough for Genie to answer correctly? | 4 checks: description quality, metric consistency, column clarity, business vocabulary |
 
-A catalog can score well on coverage (everything has a comment) and poorly on quality (the comments don't say what a row is, what currency an amount is in, or which of three "revenue" measures to use). The two scores are reported side by side for that reason.
+```mermaid
+flowchart LR
+    M["Catalog metadata<br/>information_schema, tags,<br/>constraints, metric views"] --> F["Focus set<br/>gold layer +<br/>25 most-used tables"]
+    S["Optional signals<br/>system tables,<br/>Genie Agents API"] --> F
+    F --> C["<b>Coverage</b><br/>7 pillars"]
+    F --> Q["<b>Semantic quality</b><br/>4 checks"]
+    C --> R["Report<br/>scores, top gaps,<br/>drill-downs"]
+    Q --> R
+    R --> O[("Delta tables<br/>and files")]
+```
 
 ## Quick start
 
-1. Import or clone this folder into the workspace, and attach the notebook to serverless or any UC-enabled cluster (DBR 13.3+). There is nothing to install.
-2. Click **Run all** once. The widgets appear and the run stops at a clear message asking for a catalog.
-3. Enter one or more catalogs in **01. Catalog(s) to assess**, optionally set an output target (widgets 11-14), and click **Run all** again.
+1. Clone or import this folder and attach the notebook to **serverless** or any UC cluster (DBR 13.3+). Nothing to install.
+2. **Run all** once. The widgets appear and the run stops, asking for a catalog.
+3. Set **01. catalogs** and, to keep results, **12. output_schema**. **Run all** again.
 
-The report renders inline at the end. A run usually takes a few minutes; inspecting Genie Agents through the API is the slowest step.
+The report renders at the end of the notebook. Most runs take a few minutes; inspecting Genie Agents through the API is the slowest step.
+
+**Planning a migration?** Set `output_schema` to the staging schema you will give the bootstrap (for example `main.semantic_migration`). The bootstrap then records this run as the project baseline and uses its top gaps to prioritise.
 
 ## What you get
 
@@ -27,7 +40,7 @@ The report renders inline at the end. A run usually takes a few minutes; inspect
 * **Drill-downs:** the focus tables with their flags, plus per-pillar tables. These include the lowest-rated descriptions with a suggested fix, conflicting measure definitions, unclear columns per table, and uncovered business terms with an example question.
 * **Saved outputs** (optional): Delta tables for tracking runs over time, plus JSON, Markdown, HTML and CSV files.
 
-The Markdown or JSON report can be pasted into any assistant to draft a remediation plan.
+To act on the results, ask Genie Code to read `report.md` (or the `genie_readiness_*` tables) and draft a remediation plan. If the gaps are in metric views, vocabulary or Genie Agents fed by Power BI, the [Semantic Migration Bootstrap](../semantic-migration-bootstrap/) is the next step.
 
 ## What it reads, writes and sends
 
@@ -42,7 +55,7 @@ The Markdown or JSON report can be pasted into any assistant to draft a remediat
 * Optional, for the activity signals: `SELECT` on `system.access`. Add `system.query` too if you set `adoption_scope = workspace`.
 * Optional, for Genie `api` mode and the vocabulary check: `CAN_EDIT` on the Genie spaces you want inspected. Spaces you can't inspect are counted and reported.
 
-Each part degrades on its own: anything you can't access is reported as unavailable, and its weight is re-spread, rather than failing the run.
+Each part degrades on its own instead of failing the run: a signal you can't read is reported as unavailable and its weight is spread over the pillar's other signals. If a whole coverage pillar can't be read, it scores 0 (as in the app) and the card says why.
 
 | Feature | Permission needed | Without it |
 | --- | --- | --- |
@@ -79,7 +92,7 @@ Each part degrades on its own: anything you can't access is reported as unavaila
 A few reading tips:
 
 * **"Strong score, open gaps"** marks a pillar that scores 65+ but still has gaps worth closing. A high pillar score is not the same as finished.
-* **Unavailable or Not run** means the signal couldn't be measured or was switched off. It is excluded, not scored as zero; the card and the notes say why.
+* **Unavailable or Not run** means a signal couldn't be measured or was switched off; the card and notes say why. Inside a pillar, and for semantic-quality checks, it is left out and the rest re-weighted. A coverage pillar that is entirely unavailable scores 0, so fix access before comparing runs.
 * **Start with the top gaps lists.** They are ordered by impact (low score, high weight), and most have a matching drill-down table that names the specific tables, columns or measures.
 * **LLM-based results vary slightly between runs** (typically a point or two on description quality). Compare trends across runs rather than single-point differences.
 
@@ -172,7 +185,7 @@ In `auto` mode the notebook writes to every target you configured. If none is co
 
 **Files**, under `<target>/<run_id>/`: `report.html` (the visual report, shareable as-is), `report.md`, `report.json`, `drilldown.csv` and `tables.csv`.
 
-To track progress, schedule the notebook as a job with an `output_schema`, then chart `overall_score` and `semantic_quality_score` from `genie_readiness_runs` by `assessed_at`.
+To track progress, [schedule the notebook as a job](https://docs.databricks.com/aws/en/jobs/) with an `output_schema`, then chart `overall_score` and `semantic_quality_score` from `genie_readiness_runs` by `assessed_at`. During a migration, run it on the target catalog after each wave; the migration playbook compares the result with the baseline.
 
 ## Customizing
 
@@ -200,3 +213,10 @@ The heuristics are plain constants at the top of two cells, so they can be adapt
 * The vocabulary check uses conversation titles (usually the opening question), not every follow-up message.
 * The business-user access check needs grant visibility (catalog owner or `MANAGE`); otherwise it is skipped.
 * In `audit` mode, Genie signals are workspace-wide rather than scoped to the catalog.
+
+## Learn more
+
+* [Unity Catalog semantics](https://docs.databricks.com/aws/en/uc-semantics/) and [metric views](https://docs.databricks.com/aws/en/uc-semantics/metric-views/): what the Metrics and Domains pillars look for
+* [Agent metadata in metric views](https://docs.databricks.com/aws/en/uc-semantics/agent-metadata/): synonyms, display names and formats the vocabulary check rewards
+* [Curate an effective Genie Agent](https://docs.databricks.com/aws/en/genie-agents/best-practices/) and [Test and monitor a Genie Agent](https://docs.databricks.com/aws/en/genie-agents/monitor/): what the Genie Agents pillar scores
+* [Audit log system table](https://docs.databricks.com/aws/en/admin/system-tables/audit-logs/) and [`ai_query`](https://docs.databricks.com/aws/en/large-language-models/ai-query/): the optional signal and model sources
