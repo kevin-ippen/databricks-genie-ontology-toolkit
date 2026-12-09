@@ -2,13 +2,14 @@
 
 What to extract, where it lives, and the traps that make a naive translation wrong. Treat every trap as a reason to mark the construct `partial`, `manual`, or `blocked` until reconciled.
 
-When the bootstrap has run, Power BI models are already extracted into `smb_semantic_objects`, `smb_relationships` and `smb_report_visuals` (see [bootstrap-handoff.md](bootstrap-handoff.md)). Read those tables instead of re-parsing files, and open the staged file only to cite evidence or check something the parser flagged.
+When the bootstrap has run, Power BI models are already extracted into `smb_semantic_objects`, `smb_relationships`, `smb_report_visuals` and `smb_synonyms` (see [bootstrap-handoff.md](bootstrap-handoff.md)). Read those tables instead of re-parsing files, and open the staged file only to cite evidence or check something the parser flagged. The bootstrap parses **Power BI only**; Tableau, LookML, dbt and SQL files are staged and classified, and you read them directly.
 
 ## Power BI (TMDL / BIM / PBIP / PBIT / DAX)
 * **Read**: `definition/tables/*.tmdl`, `relationships.tmdl`, `roles/*.tmdl`, `cultures/*` (synonyms/linguistic schema), `perspectives`; or `model.bim` JSON; or the `DataModelSchema` entry of a `.pbit`. A `.pbix` model is compressed and unreadable - ask for `.pbit` or PBIP.
 * **Extract**: tables/partitions (M or SQL source), columns, calculated columns, measures + `formatString` + `displayFolder`, relationships (`crossFilteringBehavior`, `isActive`, cardinality), hierarchies, calculation groups, RLS role filters, OLS.
 * **Traps**: `CALCULATE` filter modification and context transition; `ALL/ALLEXCEPT/ALLSELECTED/REMOVEFILTERS` (often `visual_or_context_logic`); `USERELATIONSHIP` on inactive relationships (= role-playing join); bidirectional filtering hides M:N fan-out; iterators (`SUMX`) over a table = LOD at that table's grain; `DIVIDE` -> NULL-safe ratio; time intelligence assumes a marked date table; calculation groups multiply measures; `USERPRINCIPALNAME()` RLS -> UC row filter/ABAC; Power Query steps (`Table.SelectRows`, `Table.AddColumn`, renames) mean the metric view needs a `v_<table>` source view, not the raw table.
-* **Translation detail**: for DAX-to-metric-view syntax and the per-measure verification loop, also load the built-in `bi-migration` skill and its Power BI reference. This skill decides *what* to build and *whether* it is safe; `bi-migration` covers *how* to write each measure.
+* **Also trap**: `TREATAS` / `CROSSFILTER` / `KEEPFILTERS` change filter propagation; `FILTER` over a table and table functions (`SUMMARIZE`, `ADDCOLUMNS`) build virtual tables at their own grain; field parameters (`NAMEOF`) and dynamic format strings are user-facing switches with no metric view equivalent; a measure that references other measures inherits their context behavior (check `depends_on`).
+* **Translation**: route through [conversion-routing.md](conversion-routing.md) (`/importBI` first). This skill decides *what* to build and *whether* it is safe.
 
 ## Looker (LookML)
 * **Read**: `*.model.lkml`, `*.view.lkml`, `*.explore.lkml`, `manifest.lkml`, refinements (`+view`), extends.

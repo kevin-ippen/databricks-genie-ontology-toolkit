@@ -24,12 +24,14 @@ The bootstrap `triage_hint` column maps roughly as: `auto_candidate` -> `atomic_
 | Source construct | Target | Required treatment |
 | --- | --- | --- |
 | Subject area / capability | Domain or subdomain | Durable business capability; not a source-system or security container |
-| Business term, entity, acronym, definition | Page | Description, synonyms, owner/steward, home domain, related links, status |
+| Business term, entity, acronym, definition | Page (native Bulk import pages, from the resolved collision register) | Description, synonyms, owner/steward, home domain, related links, status; no sensitive data |
+| Power BI Q&A synonym (`smb_synonyms`) | Metric view field/measure `synonyms` | Authored terms first; Generated terms need review; unqualified terms only on the canonical concept |
+| Field parameter / dynamic format string | Separate measures or fields; `format` spec | `manual`; document the user-facing switch that is lost |
 | Fact/dimension semantic model | Gold table/view + metric view | Explicit source grain and tested joins |
 | Atomic measure | Metric view measure | Define first; unit, additivity, filters, lineage |
 | Ratio / derived metric | Composed measure over atomic measures | Rebuild from numerator/denominator; keep formula intent |
 | Dimension / attribute | Metric view field (dimension) | Explicit list, comment, display name, synonyms, format |
-| Relationship | Metric view join + UC PK/FK constraints | Profile cardinality before any reliance/cardinality hint |
+| Relationship | Metric view join (`many_to_one` default, or `one_to_many`), UC relationship between metric views, + UC PK/FK constraints | Profile every join; `rely.at_most_one_match` only with full-scope proof |
 | Calendar / hierarchy | Conformed dimension | Reuse across views; never recreate per view |
 | Time intelligence | Window measure or curated precomputed table | Explicit time order; fiscal period index where needed |
 | LOD / aggregate-of-aggregate | LOD pattern or pre-aggregated table at fixed grain | Preserve fixed grain and filter semantics |

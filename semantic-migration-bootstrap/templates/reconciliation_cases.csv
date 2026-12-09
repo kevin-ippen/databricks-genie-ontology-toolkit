@@ -1,0 +1,1 @@
+case_id,kpi_name,business_critical,metric_view,mv_measure,mv_group_by,mv_filter,pbi_group_id,pbi_dataset_id,dax_measure,dax_group_by,dax_filter,dax_query,expected_value,tolerance_abs,tolerance_rel,notes

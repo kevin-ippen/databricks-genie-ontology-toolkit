@@ -49,17 +49,17 @@ Measure sanity: `SUM(<measure>)` before vs after join must match.
 
 `relationship_urn`, `left`, `right`, `keys`, `partition_keys`, `declared_cardinality (source)`, `measured_cardinality`, `max_rows_per_key`, `orphan_rate`, `pre_rows`, `post_rows`, `query_ids / run timestamp`, `sample_scope`, `verdict (pass|fail|unprofiled)`.
 
-Only `verdict = pass` on full scope permits a many-to-one / at-most-one-match hint.
+Every join needs a verdict, whatever its YAML says. Omitting `cardinality` declares `many_to_one` (the default), so an unprofiled join without a hint is exactly as unsafe as one with it. `rely.at_most_one_match: true` is the one assertion the engine does not check at runtime (fan-out gives wrong results): it needs `verdict = pass` on full scope. A `one_to_many` join needs the reverse check: each joined row matches at most one source row.
 
 ## 4. Pattern routing
 
 | Pattern detected | Route |
 | --- | --- |
-| Many-to-one star | Granular fact as source; dims join on the one side |
+| Many-to-one star | Fact as source; dims join `many_to_one` (default) |
+| Entity with facts at finer grains (customer -> orders -> lines) | Entity as source; facts join `one_to_many` (nested if needed; all joins in a one-to-many subtree share that cardinality); spec 1.1, DBR 18.1+ |
 | Role-playing dimension | One separately named join per role (e.g. `order_date`, `ship_date`) |
-| Unrelated fact grains | Separate metric views |
-| Multi-fact with shared entity/bridge | Shared dimension/bridge only if fields and aggregates obey target constraints; else split and document composition |
-| Many-to-many | Explicit bridge; measure each side at its own grain; never a single fan-out-prone view |
+| Sibling facts sharing a dimension (constellation) | One `one_to_many` view from the shared entity, or separate fact metric views, each with a MANY TO ONE UC relationship (Beta) to the shared dimension metric view; never a relationship fact-to-fact |
+| Many-to-many | Bridge table joined `one_to_many`, each side measured at its own grain; profile the bridge keys |
 | Conditional fan-out | `blocked` or `manual_design`; workaround unsafe unless reconciliation covers totals, subtotals, and filter behavior |
 | Temporal / SCD2 | Preserve effective-date logic; provide current and as-was access patterns |
 | Parent-child / ragged hierarchy | Fixed level columns + closure/bridge table for descendant rollups |

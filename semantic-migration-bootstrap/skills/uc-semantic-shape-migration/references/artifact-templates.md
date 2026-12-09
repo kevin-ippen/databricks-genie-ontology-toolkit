@@ -76,18 +76,23 @@ stewardship_register:
 
 ## 3. Metric view YAML skeleton
 
-Verify field names and features against the current spec (`docSearch` "metric view YAML syntax reference") and the target runtime before marking `ready_to_generate`. `display_name`, `synonyms`, `format`, `comment`, join `cardinality`, window `offset`, and `inclusive`/`exclusive` require spec 1.1+. Name the view `{subdomain}_{kpi_group}`. `;` and `$$` must not appear anywhere in the YAML.
+For hand-built views only; `/importBI` output is reviewed against the same rules. Verify field names and features against the current metric view YAML reference and the target runtime before marking `ready_to_generate`. `display_name`, `synonyms`, `format`, `comment`, join `cardinality`, window `offset`, and `inclusive`/`exclusive` require spec 1.1+; `cardinality: one_to_many` also needs DBR 18.1+. Name the view `{subdomain}_{kpi_group}`. `;` and `$$` must not appear anywhere in the YAML.
 
 ```yaml
 version: 1.1
 comment: "<purpose>. Grain: one row per <grain> (<keys>). Product: <urn>."
-source: <catalog>.<schema>.<granular_fact or v_ source view>   # exactly one source
+source: <catalog>.<schema>.<table at the view's grain, or v_ source view>
 filter: <deterministic row filter, if the business definition requires one>
 joins:
   - name: customer            # one join per role for role-playing dims
     source: <catalog>.<schema>.dim_customer
     on: source.customer_id = customer.customer_id
-    # add a many-to-one cardinality / reliance hint ONLY with a passing evidence_ref
+    # cardinality omitted = many_to_one (the default) - still needs a passing profiling verdict
+    # rely: {at_most_one_match: true}   # ONLY with a passing full-scope evidence_ref; not validated at runtime
+  # - name: orders                    # fact at a finer grain, measured at its own grain (spec 1.1, DBR 18.1+)
+  #   source: <catalog>.<schema>.fact_orders
+  #   on: orders.customer_id = source.customer_id
+  #   cardinality: one_to_many        # usable in measures only, not in fields
 fields:                       # current spec keyword; `dimensions:` is accepted as a synonym
   - name: order_date
     expr: source.order_date

@@ -5,7 +5,7 @@ Two notebooks and a Genie Code skill for making Unity Catalog data **answerable 
 | Solution | Answers | You run it | You get |
 | --- | --- | --- | --- |
 | [**Genie Ontology Readiness Assessment**](genie-readiness-notebook/) | *How ready is this catalog for Genie, and what do we fix first?* | Before you start, and after every change | Coverage and semantic-quality scores, ranked gaps, drill-downs, trend tables |
-| [**Semantic Migration Bootstrap**](semantic-migration-bootstrap/) | *How do we turn our Power BI models, reports and glossaries into metric views, Pages, domains and Genie Agents?* | Once per migration project | A staged, inventoried corpus and a phase-by-phase Genie Code playbook that designs, builds and reconciles the new assets |
+| [**Semantic Migration Bootstrap**](semantic-migration-bootstrap/) | *How do we move our Power BI models, reports and glossaries to metric views, Pages, domains and Genie Agents safely?* | Once per migration project | The assessment, governance and reconciliation layer around Genie Code `/importBI`: inventory, triage, profiling and approval gates, and a pass/fail reconciliation against the live Power BI model |
 
 ## How they fit together
 
@@ -49,7 +49,7 @@ Both solutions apply the same Genie ontology readiness practices. The assessment
 | Practice | Scored by the assessment | Enforced by the migration |
 | --- | --- | --- |
 | Curated gold layer with keys and documented tables | Metadata Richness, Relationships & Modeling | Source resolution and profiling gate before any join |
-| KPIs as governed [metric views](https://docs.databricks.com/aws/en/uc-semantics/metric-views/), one source each, commented at view, field and measure level | Metrics, description quality, metric consistency | Design rules, one measure validated at a time |
+| KPIs as governed [metric views](https://docs.databricks.com/aws/en/uc-semantics/metric-views/), stated grain, profiled joins, commented at view, field and measure level | Metrics, description quality, metric consistency | Profiling gate, `/importBI` output review, reconciliation against Power BI (`01_reconcile`) |
 | Business vocabulary as synonyms and [Pages](https://docs.databricks.com/aws/en/uc-semantics/) | Business vocabulary | Glossary extraction, collision register, Page drafts |
 | Business-aligned [domains](https://docs.databricks.com/aws/en/uc-semantics/domains/) with stewards and certification | Domains & Stewardship | Domain proposal and taxonomy lint |
 | Focused [Genie Agents](https://docs.databricks.com/aws/en/genie-agents/best-practices/) on metric views, with [benchmarks](https://docs.databricks.com/aws/en/genie-agents/monitor/) | Genie Agents | Agent specs, 2-4 phrasings per benchmark, re-run after every change |
