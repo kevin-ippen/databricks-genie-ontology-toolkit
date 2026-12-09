@@ -5,7 +5,7 @@ Two notebooks and a Genie Code skill for making Unity Catalog data **answerable 
 | Solution | Answers | You run it | You get |
 | --- | --- | --- | --- |
 | [**Genie Ontology Readiness Assessment**](genie-readiness-notebook/) | *How ready is this catalog for Genie, and what do we fix first?* | Before you start, and after every change | Coverage and semantic-quality scores, ranked gaps, drill-downs, trend tables |
-| [**Semantic Migration Bootstrap**](semantic-migration-bootstrap/) | *How do we move our Power BI models, reports and glossaries to metric views, Pages, domains and Genie Agents safely?* | Once per migration project | The assessment, governance and reconciliation layer around Genie Code `/importBI`: inventory, triage, profiling and approval gates, and a pass/fail reconciliation against the live Power BI model |
+| [**Semantic Migration Bootstrap**](semantic-migration-bootstrap/) | *How do we move our Power BI models, reports and glossaries to metric views, Pages, domains and Genie Agents safely?* | Once per migration project | An inventory of everything in scope, a Genie Code playbook that converts with `/importBI` behind steward approval gates, and a pass/fail check of your key numbers against Power BI |
 
 ## How they fit together
 

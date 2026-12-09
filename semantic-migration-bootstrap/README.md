@@ -30,23 +30,27 @@ flowchart LR
 
 Nothing is created in Unity Catalog (beyond the staging schema and volume) until you approve a wave in the conversation.
 
-### What this kit is, and what it is not
+### How it works with Databricks' built-in tools
 
-This kit is the **assessment, governance and reconciliation layer around Genie Code [`/importBI`](https://docs.databricks.com/aws/en/dashboards/manage/import-bi/)**. It is not a parallel converter. Databricks does the conversion; the kit decides what to convert, in what order, whether the result is safe, and whether it matches Power BI.
+Databricks already converts BI files: Genie Code [`/importBI`](https://docs.databricks.com/aws/en/dashboards/manage/import-bi/) turns a Power BI or Tableau file into metric views and a dashboard. This kit doesn't redo that. It wraps the conversion with what a governed, many-report migration needs: deciding what to convert and in what order, checking the result is safe, and proving the numbers match Power BI.
 
-| Job | Done by |
-| --- | --- |
-| Convert `.pbit` / `.tmdl` (and Tableau) to metric views and dashboards, single file or bulk | `/importBI` |
-| Time intelligence and semi-additive measures `/importBI` leaves behind | [uc-semantics-patterns](https://github.com/databricks-solutions/uc-semantics-patterns) (community, not covered by Databricks Support) |
-| Pages from glossaries | Native [Bulk import Pages](https://docs.databricks.com/aws/en/uc-semantics/pages/) |
-| Domains | Start from [Genie-recommended domains](https://docs.databricks.com/aws/en/discover/discover-page/) on the Discover page |
-| Read PBIP folders and `.bim` files, which `/importBI` doesn't accept | **This kit** (bootstrap parsers) |
-| Whole-corpus inventory, triage with measure dependencies, usage, Q&A synonyms | **This kit** |
-| Join profiling gate, collision register, steward approval gates, security mapping | **This kit** |
-| Reconciliation against the live Power BI model, objective release gate | **This kit** (`01_reconcile`) |
-| Readiness baseline and re-assessment | **This kit** with the [readiness notebook](../genie-readiness-notebook/) |
+**Databricks does the building:**
 
-One report, quick conversion, no governance review? Use `/importBI` on its own.
+* `/importBI` converts `.pbit` and `.tmdl` files, one at a time or in bulk.
+* [Bulk import Pages](https://docs.databricks.com/aws/en/uc-semantics/pages/) creates Pages from your glossaries.
+* The Discover page suggests [Genie-recommended domains](https://docs.databricks.com/aws/en/discover/discover-page/).
+* [uc-semantics-patterns](https://github.com/databricks-solutions/uc-semantics-patterns) has tested YAML for time intelligence and balances (community, not covered by Databricks Support).
+
+**This kit does the checking:**
+
+* Reads PBIP folders and `.bim` files, which `/importBI` doesn't accept.
+* Inventories every model, report and document, and triages each measure, including the measures it depends on.
+* Profiles every join before it is used, and keeps a register of conflicting definitions for stewards to resolve.
+* Maps Power BI security roles to Unity Catalog row filters and masks.
+* Reconciles each metric view against the live Power BI model, with a pass/fail release gate (`01_reconcile`).
+* Measures readiness before and after, with the [readiness notebook](../genie-readiness-notebook/).
+
+Converting one report with no governance review? `/importBI` on its own is enough.
 
 ## Quick start
 
