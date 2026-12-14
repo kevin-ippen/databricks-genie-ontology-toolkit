@@ -63,6 +63,7 @@ Both solutions apply the same Genie ontology readiness practices. The assessment
 
 ## Learn more
 
+* [Best practices](BEST_PRACTICES.md): lessons from an end-to-end POC on the data model, semantics, Genie Agents, skills, security and operations
 * [Unity Catalog semantics](https://docs.databricks.com/aws/en/uc-semantics/): metric views, domains, Pages, certification
 * [Agent metadata in metric views](https://docs.databricks.com/aws/en/uc-semantics/agent-metadata/): display names, synonyms, formats
 * [Curate an effective Genie Agent](https://docs.databricks.com/aws/en/genie-agents/best-practices/) and [Test and monitor a Genie Agent](https://docs.databricks.com/aws/en/genie-agents/monitor/)
