@@ -44,7 +44,7 @@ flowchart TB
 3. **Bootstrap.** Open `semantic-migration-bootstrap/00_bootstrap`, set the same staging catalog and schema, point it at your Power BI files and documents (volume, workspace folder or SharePoint), and **Run all**.
 4. **Migrate.** Open the generated `KICKOFF.md`, open [Genie Code](https://docs.databricks.com/aws/en/genie-code/skills/), and paste Prompt 1. Work through the six phases, one wave of data products at a time.
 5. **Re-assess** the target catalog after each wave and compare with the baseline.
-6. **Evaluate.** Write 25-30 real questions with a steward into `genie-eval-harness/templates/questions.csv`, open `genie-eval-harness/00_run_eval`, point it at your Genie Agents and the same staging schema, and **Run all**. Re-run with `baseline_run_id` after each change.
+6. **Evaluate.** Write 25-30 real questions with a steward into `genie-eval-harness/templates/questions.csv`, open `genie-eval-harness/00_run_eval`, point it at your Genie Agents and the same staging schema, and **Run all**. Review answers the rules couldn't decide in `01_review`, then rescore with `02_rescore`. Re-run with `baseline_run_id` after each change.
 
 Each solution also works on its own: the assessment needs no migration, the bootstrap runs without a baseline (it tells you it is missing), and the harness only needs a Genie Agent and a question set.
 

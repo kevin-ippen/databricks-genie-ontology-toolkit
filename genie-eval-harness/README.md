@@ -1,6 +1,6 @@
 # Genie Eval Harness
 
-**Does the Genie Agent actually answer our questions correctly, and did the last change make it better or worse?** One notebook runs a versioned question set against one or more Genie targets, several times each, grades every answer against a steward-approved key, and tells you how far the result can be trusted.
+**Does the Genie Agent actually answer our questions correctly, and did the last change make it better or worse?** One notebook runs a versioned question set against one or more Genie targets, several times each, grades every answer against a steward-approved key, and tells you how far the result can be trusted. Answers the rules can't decide go to a blind human review, and the run is rescored with those verdicts without asking Genie again.
 
 > Part of the [Genie Ontology Toolkit](../README.md). The [readiness assessment](../genie-readiness-notebook/) checks whether an agent *has* benchmarks; `01_reconcile` in the [Semantic Migration Bootstrap](../semantic-migration-bootstrap/) proves the *numbers* in your metric views match; this harness proves the *answers* are right.
 
@@ -9,6 +9,7 @@
 | A question CSV: 2-4 phrasings per question, an expected answer or the SQL that computes it, a tolerance, a holdout flag | Pass rate per target with a 95% interval, consistency across repeats and phrasings, holdout and category results, latency |
 | One or more targets (arms), for example the same agent in Flash and Standard mode, or the agent before and after a change | Paired comparisons between arms, and against an earlier run, with a **claim scope** that says what the comparison supports |
 | A staging schema | A run manifest plus every attempt, executed SQL, answer and verdict, in Delta tables |
+| Reviewers, for answers the rules can't decide | Blind, append-only review verdicts, and a rescored run with each pass rate as a range until every answer is resolved |
 
 ```mermaid
 flowchart LR
@@ -21,6 +22,10 @@ flowchart LR
     G --> M["Metrics, paired<br/>comparisons,<br/>claim scope"]
     H --> M
     M --> O[("genie_eval_*<br/>tables")]
+    O -. needs review .-> V["01_review<br/>blind, shuffled"]
+    V --> S["02_rescore<br/>verdicts + bounds"]
+    O --> S
+    S --> O
 ```
 
 ## Quick start
@@ -29,6 +34,8 @@ flowchart LR
 2. Copy [`templates/questions.csv`](templates/questions.csv), replace the examples with your questions, and put it in a volume or workspace folder.
 3. **Run all** once. The widgets appear and the run stops.
 4. Set **01. questions_path**, **02. targets** and, to keep results, **06. output_schema** (use the same staging schema as the other toolkit notebooks). **Run all** again.
+
+5. If the report shows answers needing review, open `01_review` and work through them, then run `02_rescore` (see [Reviewing answers and rescoring](#reviewing-answers-and-rescoring)).
 
 A first run of 25 questions with 2 phrasings, 2 arms and 5 repeats is 500 attempts. At 4 in parallel that is roughly 20-40 minutes, depending on the mode.
 
@@ -85,7 +92,7 @@ One row per question. Only `question_id`, `question` and `answer_type` are alway
 | `number` | rule | Passes only if the **headline figure** is within tolerance and, when the agent's query results were captured, one of them contains it. The headline is the first figure in **bold**, else in the first sentence, else in the prose. Tables, headings and dates are ignored. Understands `1,234.5`, `2,29`, `%`, `k`, `m`, `bn`, `million` |
 | `percent` | rule | As `number`, in percentage points. A share written as a fraction (0.2686) also counts |
 | `entity` | rule | Passes only if an alias is named in the first sentence and not negated ("not North" fails) |
-| `refusal` | judge or person | Without the judge, goes to **needs review** with a hint. A refusal-like phrase is not enough: "no orders recorded for last week" reads like a refusal but answers a different question |
+| `refusal` | judge or person | Without the judge, goes to **needs review** with a hint (reviewed in `01_review`). A refusal-like phrase is not enough: "no orders recorded for last week" reads like a refusal but answers a different question |
 | `text` | judge or person | Without the judge, goes to **needs review** |
 
 When the rules can't tell, the answer goes to **needs review** instead of passing: the right figure appears only as a comparison ("up from 242,980"), as a range, or only in a table; the headline is right but no query result contains it, or no SQL ran; the figure is written in words; the entity is named but not in the first sentence. The rules are tested against answers written to fool them in `tests/test_eval_lib`.
@@ -129,8 +136,28 @@ Every try is logged with the attempt. Because scores leave platform errors out, 
 | `genie_eval_attempts` | attempt | Arm, case, repeat, timing, outcome and its detail, every try, where the evidence came from (`stream`, `message` or `recovered_message`), conversation and message ids, executed SQL, statement ids, result previews (only with row reads on), final answer |
 | `genie_eval_grades` | attempt | Expected value, verdict, who graded it, detail |
 | `genie_eval_comparisons` | comparison | Baseline, challenger, difference, interval, claim scope and the reasons it was limited |
+| `genie_eval_reviews` | review click (`01_review`) | Attempt, reviewer, verdict, note, why it was queued, what was shown, whether it was blind, the question's digest. Append-only |
+| `genie_eval_scores` | rescoring (`02_rescore`) | When and by whom, a digest of the grades and reviews used, and the summary, bounds, categories, comparisons and scope as JSON. Append-only |
 
 To act on the results, ask Genie Code to read the failures in `genie_eval_grades` with their SQL in `genie_eval_attempts`, and to suggest instruction or semantic fixes. Then re-run with the same CSV and `baseline_run_id`.
+
+## Reviewing answers and rescoring
+
+**`01_review`** shows the attempts graded **needs review**, one at a time. Set **01. output_schema**, **02. run_ids** (one or more runs) and **03. questions_path**, the question CSV the runs used: runs store a digest of each question, not its text, so a question is shown only if its text, phrasings, rubric and key are unchanged since the run. **04. shown** chooses what the reviewer sees (the answer, plus the SQL, plus the query results), **05. batch_size** how many per batch.
+
+* **Blind:** the card shows the question, answer type, expected answer, rubric, answer, SQL and results. It never shows the arm, mode, run, run label or an earlier verdict, and the order is shuffled.
+* **Pass, Fail or Unsure.** Fail and Unsure need a short note. Each click appends one row to `genie_eval_reviews`, which is append-only (updates and deletes are rejected). To change your mind, review again: your latest row counts.
+* **Holdout questions** aren't shown yet: the reviewer sees the expected answer, and a reviewer who also tunes the agent shouldn't see the holdout. A separate holdout queue is planned.
+* The progress table shows, per run, answers needing review, resolved by people, ties, only Unsure, and not reviewed.
+
+How a verdict is resolved: **a person over the rules over the judge.** Each reviewer's latest verdict counts once; Unsure is left out. A strict majority of Pass and Fail decides (1 of 1, 2 of 2, 2 of 3). A tie stays unresolved and the attempt is queued for another reviewer. Outcomes (no answer in the budget, a Genie failure, a platform error) are not open to review: there is no answer to judge.
+
+**`02_rescore`** recomputes a saved run with the reviews applied. Set **01. output_schema**, **02. run_id**, **03. questions_path** (every question must be unchanged) and **04. min_questions_per_category** (the run's value; default 15). A run compared with an earlier run needs that run in the same schema; the comparison uses the same questions the run compared.
+
+* **Each pass rate three ways:** resolved only, unresolved counted as fail (lower bound), unresolved counted as pass (upper bound). A comparison's lower bound counts unresolved answers as fails for the challenger and passes for the baseline, its upper bound the reverse. Bounds are applied to each attempt before averaging within a question; platform errors stay out. A result is **settled** when its bounds are within 5 points.
+* **Checks itself:** with no reviews applied, the rescore must reproduce the summary the run saved, or it stops. (A run scored with another `eval_lib` version is rescored with a warning instead, since the numbers can move for that reason too.)
+* **Appends** one row to `genie_eval_scores` and never changes the run's rows. If grades, reviews and scoring code are the same as at the last rescore, nothing is appended.
+* **"Some answers still need review"** stays among the claim scope's downgrade reasons until every such answer is resolved.
 
 ## Reading the claim scope
 
@@ -150,7 +177,7 @@ Downgrade reasons, listed under **Why the claim scope is limited** in the report
 
 * the run identity is a personal account, or its cleanliness wasn't verified;
 * the LLM judge graded some answers and its independence can't be verified;
-* some answers still need review;
+* some answers still need review (cleared by reviewing them in `01_review` and running `02_rescore`);
 * query history reconciliation was skipped or found missing statements;
 * (comparisons only) the arms' platform error rates differ by more than 5 points;
 * an agent's definition changed during the run;
@@ -175,7 +202,7 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 ## What it reads, writes and sends
 
 * **Reads:** the question CSV, Genie Agent responses, each agent's definition and the Unity Catalog metadata of its tables (hashed, never stored), and, if enabled, `system.query.history`. It runs `truth_sql` and stores the result previews Genie returns **only when 07. allow_row_reads = true**. Those previews (up to 200 rows per query) are always read in memory, from the statement execution API, for the result check. Final answers are always stored, and can contain figures from your data.
-* **Writes:** Genie conversations (deleted after capture by default), and the `genie_eval_*` tables in the output schema you choose. Nothing else.
+* **Writes:** Genie conversations (deleted after capture by default), and the `genie_eval_*` tables in the output schema you choose (`01_review` and `02_rescore` append to `genie_eval_reviews` and `genie_eval_scores` there). Nothing else.
 * **Sends to a model:** your questions go to the Genie targets you list. When **09. use_llm_judge = true**, the question, the rubric and the answer for `text` and `refusal` questions go to **10. judge_endpoint** through `ai_query`.
 
 ## Requirements
@@ -188,6 +215,7 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 | Delete conversations | Owner of the conversations (the run identity) | Set `cleanup_policy = retain` |
 | `truth_sql` | `SELECT` on the tables it reads, and `allow_row_reads = true` | Use `expected_value` |
 | Save results | `CREATE TABLE` and `MODIFY` on the output schema | Leave `output_schema` empty to display only |
+| Review and rescore | `SELECT` on the run's tables, `CREATE TABLE` and `MODIFY` on the output schema, and read access to the question CSV | Answers needing review stay unresolved; display-only runs can't be reviewed |
 | Reconcile evidence | `SELECT` on `system.query` | Leave reconciliation off (results are marked `indicative`) |
 | LLM judge | Query access to a Foundation Model API chat endpoint | Text and refusal answers go to review |
 
@@ -201,3 +229,6 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 * **Pinned data:** Delta versions in the manifest, so `truth_sql` can be re-run on exactly the data a baseline saw.
 * **Feedback loop:** turn thumbs-down answers into *candidate* questions for steward review. Candidates never go straight into the holdout.
 * **Scheduling:** run the same set nightly as a job and alert on regressions.
+* **Judge calibration:** a blind human review of a sample of the judge's verdicts, to measure how often it agrees with people before its verdicts count.
+* **Decision rule:** a minimum detectable difference for each comparison, and dropping the "needs review" downgrade when the decision is the same at both bounds.
+* **Holdout review queue:** holdout answers reviewed by people who don't tune the agent.
