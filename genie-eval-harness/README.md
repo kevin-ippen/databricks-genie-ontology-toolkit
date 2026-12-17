@@ -41,7 +41,7 @@ Set **02. targets** to one entry per arm, separated by commas or new lines: `kin
 | Kind | Example | Notes |
 | --- | --- | --- |
 | `genie_agent` | `genie_agent:01f0...:FLASH=flash` | Agent mode through the responses API. The mode must be `FLASH` or `STANDARD`, always set explicitly. The full trace (each SQL call, its result and the final answer) is captured |
-| `genie_chat` | `genie_chat:01f0...=chat` | Chat mode through the conversation API. SQL, statement id and result are captured |
+| `genie_chat` | `genie_chat:01f0...=chat` | Chat mode through the conversation API. SQL, statement id and result are captured; each query's result is fetched by its statement id |
 | `genie_one`, `gateway_endpoint`, `app_endpoint` | | Planned (see [Roadmap](#roadmap)). The notebook stops with a clear message if you use them |
 
 The **first arm is the baseline** for the other arms in the run. Typical setups:
@@ -90,13 +90,34 @@ One row per question. Only `question_id`, `question` and `answer_type` are alway
 
 When the rules can't tell, the answer goes to **needs review** instead of passing: the right figure appears only as a comparison ("up from 242,980"), as a range, or only in a table; the headline is right but no query result contains it, or no SQL ran; the figure is written in words; the entity is named but not in the first sentence. The rules are tested against answers written to fool them in `tests/test_eval_lib`.
 
-Verdicts are `pass`, `fail`, `needs_review` or `infra_error`. **Infrastructure failures** (HTTP errors, rate limits, timeouts, broken streams) are retried once and never counted as wrong answers.
+Verdicts are `pass`, `fail`, `needs_review` or `infra_error`.
+
+### Outcomes, retries and the answer budget
+
+Before grading, every attempt gets an outcome:
+
+| Outcome | When | Counts as |
+| --- | --- | --- |
+| `answered` | Genie finished the answer | Graded by the rules above |
+| `no_answer` | No answer within **17. answer_budget_seconds** (default 600), or Genie's own timeout | `fail`. The request is cancelled and the conversation deleted |
+| `genie_failed` | Genie finished with an error of its own (for example its SQL failed) | `fail` |
+| `platform_error` | The request never reached Genie, or the platform failed (rate limits, 5xx, broken connections, missing warehouse access) | `infra_error`, left out of scores |
+
+A question is **never sent twice once Genie has accepted it** (agent mode: the first stream event; chat mode: the conversation is created). If the stream breaks after that, the answer is recovered from the conversation's messages instead. Only these are retried, up to 3 tries in all, waiting 5 s and then 15 s (±20%) between them, or the `Retry-After` the service asks for, up to 120 s:
+
+* rate limits (HTTP 429) before acceptance;
+* 5xx and connection failures before acceptance, but first the run checks whether Genie accepted the question anyway, and if so recovers that answer;
+* failures Genie marks as retryable (rate limits, model deployment and network errors on its side).
+
+Other errors before acceptance (a wrong agent id, no permission) are platform errors but are not retried: they are set-up problems. Genie's own timeouts are `no_answer`, and Genie failures caused by the platform (missing warehouse access, budget limits, model not available) are `platform_error` without retry.
+
+Every try is logged with the attempt. Because scores leave platform errors out, the Arms table also shows `pass_rate_platform_as_fail`, the pass rate with them counted as fails. If two arms' platform error rates differ by more than 5 points, their comparison is marked `indicative`.
 
 **The LLM judge** (**09. use_llm_judge**) grades `text` and `refusal` answers through `ai_query` on **10. judge_endpoint**. The default refusal criterion is strict: pass only if the answer says the specific information is not available and gives no figure for it. Genie doesn't disclose its model, so the run records judge independence as *unverifiable* for Genie arms.
 
 ## What you get
 
-* **Arms table:** pass rate with a 95% bootstrap interval over questions, holdout pass rate, consistency (share of questions with the same verdict on every repeat and phrasing), p50 and p95 latency (flagged below 20 samples), SQL calls, infra errors, answers needing review.
+* **Arms table:** pass rate with a 95% bootstrap interval over questions, holdout pass rate, consistency (share of questions with the same verdict on every repeat and phrasing), p50 and p95 latency (flagged below 20 samples; platform errors left out), SQL calls, the share of attempts per outcome, `pass_rate_platform_as_fail`, answers needing review.
 * **Comparisons:** paired by question, with the difference, its 95% interval and the claim scope.
 * **Categories:** pass rate per category, marked *reportable* only with at least **14. min_questions_per_category** distinct questions (default 15).
 * **Failures:** every non-passing attempt with the expected value, the grading detail and the answer.
@@ -105,7 +126,7 @@ Verdicts are `pass`, `fail`, `needs_review` or `infra_error`. **Infrastructure f
 | Table | One row per | Holds |
 | --- | --- | --- |
 | `genie_eval_runs` | run | The run manifest (JSON) and the per-arm summary |
-| `genie_eval_attempts` | attempt | Arm, case, repeat, timing, conversation id, executed SQL, statement ids, result previews (only with row reads on), final answer |
+| `genie_eval_attempts` | attempt | Arm, case, repeat, timing, outcome and its detail, every try, where the evidence came from (`stream`, `message` or `recovered_message`), conversation and message ids, executed SQL, statement ids, result previews (only with row reads on), final answer |
 | `genie_eval_grades` | attempt | Expected value, verdict, who graded it, detail |
 | `genie_eval_comparisons` | comparison | Baseline, challenger, difference, interval, claim scope and the reasons it was limited |
 
@@ -131,6 +152,7 @@ Downgrade reasons, listed under **Why the claim scope is limited** in the report
 * the LLM judge graded some answers and its independence can't be verified;
 * some answers still need review;
 * query history reconciliation was skipped or found missing statements;
+* (comparisons only) the arms' platform error rates differ by more than 5 points;
 * an agent's definition changed during the run;
 * holdout questions appear word for word in an agent's sample questions, example SQL or benchmarks;
 * the Unity Catalog metadata of an agent's tables couldn't be read, so a semantic change could go unnoticed;
@@ -144,7 +166,7 @@ Run evaluations as a **dedicated eval identity** (a service principal, or one de
 
 > **Current version:** the identity check is a stub. The notebook records who ran it and whether that is a service principal, warns on a personal account and marks results `indicative`. It doesn't yet check that the identity is clean.
 
-Each question opens a new Genie conversation. With **08. cleanup_policy = delete_after_capture** (the default), the conversation is deleted as soon as its SQL, statement ids and answer are captured. The manifest records conversations created and deleted.
+Each question opens a new Genie conversation. With **08. cleanup_policy = delete_after_capture** (the default), the conversation is deleted as soon as its SQL, statement ids and answer are captured, including the conversations of earlier tries. The manifest records conversations created and deleted.
 
 ## Checking the evidence
 
@@ -152,7 +174,7 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 
 ## What it reads, writes and sends
 
-* **Reads:** the question CSV, Genie Agent responses, each agent's definition and the Unity Catalog metadata of its tables (hashed, never stored), and, if enabled, `system.query.history`. It reads **table rows only when 07. allow_row_reads = true**: to run `truth_sql` and to store the result previews Genie returns. Final answers are always stored, and can contain figures from your data.
+* **Reads:** the question CSV, Genie Agent responses, each agent's definition and the Unity Catalog metadata of its tables (hashed, never stored), and, if enabled, `system.query.history`. It runs `truth_sql` and stores the result previews Genie returns **only when 07. allow_row_reads = true**. Those previews (up to 200 rows per query) are always read in memory, from the statement execution API, for the result check. Final answers are always stored, and can contain figures from your data.
 * **Writes:** Genie conversations (deleted after capture by default), and the `genie_eval_*` tables in the output schema you choose. Nothing else.
 * **Sends to a model:** your questions go to the Genie targets you list. When **09. use_llm_judge = true**, the question, the rubric and the answer for `text` and `refusal` questions go to **10. judge_endpoint** through `ai_query`.
 
@@ -161,6 +183,7 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 | Feature | Permission needed | Without it |
 | --- | --- | --- |
 | Run against an agent (required) | `CAN_RUN` on each Genie Agent, and the data access a normal user of that agent has | The attempts fail |
+| Result check | Access to the statements Genie ran (the run identity's own) | Results are marked unavailable and the result check is skipped (recorded in the grading detail) |
 | Fingerprint definitions | `CAN_EDIT` on each Genie Agent, and access to its tables' metadata | Only the etag is recorded; comparisons across definitions are labelled `configured_system` |
 | Delete conversations | Owner of the conversations (the run identity) | Set `cleanup_policy = retain` |
 | `truth_sql` | `SELECT` on the tables it reads, and `allow_row_reads = true` | Use `expected_value` |
