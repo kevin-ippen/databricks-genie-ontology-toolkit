@@ -1,0 +1,180 @@
+# Genie Eval Harness
+
+**Does the Genie Agent actually answer our questions correctly, and did the last change make it better or worse?** One notebook runs a versioned question set against one or more Genie targets, several times each, grades every answer against a steward-approved key, and tells you how far the result can be trusted.
+
+> Part of the [Genie Ontology Toolkit](../README.md). The [readiness assessment](../genie-readiness-notebook/) checks whether an agent *has* benchmarks; `01_reconcile` in the [Semantic Migration Bootstrap](../semantic-migration-bootstrap/) proves the *numbers* in your metric views match; this harness proves the *answers* are right.
+
+| You give it | It gives you |
+| --- | --- |
+| A question CSV: 2-4 phrasings per question, an expected answer or the SQL that computes it, a tolerance, a holdout flag | Pass rate per target with a 95% interval, consistency across repeats and phrasings, holdout and category results, latency |
+| One or more targets (arms), for example the same agent in Flash and Standard mode, or the agent before and after a change | Paired comparisons between arms, and against an earlier run, with a **claim scope** that says what the comparison supports |
+| A staging schema | A run manifest plus every attempt, executed SQL, answer and verdict, in Delta tables |
+
+```mermaid
+flowchart LR
+    Q["Question CSV<br/>phrasings, key,<br/>tolerances, holdout"] --> L["Lock<br/>dataset digest<br/>+ key digest"]
+    L --> R["Run<br/>arms x phrasings x repeats,<br/>shuffled"]
+    T["Targets<br/>Genie Agent<br/>Flash / Standard / Chat"] --> R
+    R --> E["Evidence<br/>answer + executed SQL<br/>+ results"]
+    E --> G["Grade<br/>rules, optional judge"]
+    E -. optional .-> H["Reconcile with<br/>query history"]
+    G --> M["Metrics, paired<br/>comparisons,<br/>claim scope"]
+    H --> M
+    M --> O[("genie_eval_*<br/>tables")]
+```
+
+## Quick start
+
+1. Clone or import this folder and attach `00_run_eval` to **serverless** (the tested compute). Nothing to install. Keep `eval_lib` next to it: it holds the grading and scope rules, and `tests/test_eval_lib` tests them (run it after changing either).
+2. Copy [`templates/questions.csv`](templates/questions.csv), replace the examples with your questions, and put it in a volume or workspace folder.
+3. **Run all** once. The widgets appear and the run stops.
+4. Set **01. questions_path**, **02. targets** and, to keep results, **06. output_schema** (use the same staging schema as the other toolkit notebooks). **Run all** again.
+
+A first run of 25 questions with 2 phrasings, 2 arms and 5 repeats is 500 attempts. At 4 in parallel that is roughly 20-40 minutes, depending on the mode.
+
+**Re-testing after a change:** keep the CSV and `as_of` unchanged, set **13. baseline_run_id** to the earlier run, and run again. The comparison is refused if the question set, tolerances, `as_of` or resolved answer key differ.
+
+## Targets
+
+Set **02. targets** to one entry per arm, separated by commas or new lines: `kind:agent_id:MODE=arm_id`.
+
+| Kind | Example | Notes |
+| --- | --- | --- |
+| `genie_agent` | `genie_agent:01f0...:FLASH=flash` | Agent mode through the responses API. The mode must be `FLASH` or `STANDARD`, always set explicitly. The full trace (each SQL call, its result and the final answer) is captured |
+| `genie_chat` | `genie_chat:01f0...=chat` | Chat mode through the conversation API. SQL, statement id and result are captured |
+| `genie_one`, `gateway_endpoint`, `app_endpoint` | | Planned (see [Roadmap](#roadmap)). The notebook stops with a clear message if you use them |
+
+The **first arm is the baseline** for the other arms in the run. Typical setups:
+
+* **Mode comparison:** the same agent as `FLASH` and `STANDARD`.
+* **Before and after:** a copy of the agent with the old instructions and one with the new, same tables, same mode.
+* **Over time:** one arm, compared with an earlier run through `baseline_run_id`. If the agent's definition changed in between, the comparison says so (see [Reading the claim scope](#reading-the-claim-scope)).
+
+## The question CSV
+
+One row per question. Only `question_id`, `question` and `answer_type` are always required.
+
+| Column | Required | Meaning |
+| --- | --- | --- |
+| `question_id` | yes | Stable id, unique in the file |
+| `category` | no | Groups questions in the report, for example `definition`, `relative_time`, `refusal` |
+| `question` | yes | The main phrasing |
+| `phrasings` | no | Other phrasings, separated by `\|`. Each one runs as its own case. Aim for 2-4 per question |
+| `answer_type` | yes | `number`, `percent`, `entity`, `refusal` or `text` (see below) |
+| `unit` | for percent with `truth_sql` | How the key writes a percentage: `points` (26.9) or `fraction` (0.269). Defaults to `points` for `expected_value`. Required with `truth_sql`: the harness never guesses from the size of the number |
+| `expected_value` | for number, percent, entity | The answer. For `entity`, aliases separated by `\|` |
+| `truth_sql` | instead of `expected_value` | One read-only query (`SELECT` or `WITH ... SELECT`) whose first column of the first row is the answer. Anything else (several statements, writes, DDL) is rejected before the run. `{as_of}` is replaced by **05. as_of**. Reads table rows, so needs **07. allow_row_reads = true** |
+| `tolerance_abs`, `tolerance_rel` | no | Allowed difference. Defaults: 0.5% relative for numbers, 0.1 points for percentages. Set them before the first run, never after |
+| `rubric` | for text | What a correct answer must and must not contain. Also sharpens refusal grading |
+| `holdout` | no | `true` for questions kept out of tuning. Reported separately |
+| `created_at` | for holdout, when 16 is set | Date the question was written. With **16. ontology_frozen_at** set, holdout questions written before the freeze are rejected |
+| `steward`, `notes` | no | Who signed the answer off, and why the question is there |
+
+**Writing questions that tell you something:**
+
+* **Pin dates.** Write "the week starting 30 November 2026", not "last week", unless the question is *about* relative time. Then set `as_of` and use `{as_of}` in `truth_sql`.
+* **Include the traps your data really has:** distinct counts that can't be summed across weeks, ratios with a governed denominator, codes that don't match how people talk (`GB-ENG` vs "UK"), amounts in more than one currency, and data that ends before today.
+* **Include questions the agent should decline.** A good refusal says the data isn't available and gives no figure.
+* **Have a steward sign off the key.** In testing, an answer key written without one was wrong on 1 question in 10: a governed, currency-converted measure existed that the author didn't know about.
+* **Write the holdout last,** after the instructions and semantics you are tuning are frozen, and never tune against it.
+
+## How answers are graded
+
+| Answer type | Graded by | Rule |
+| --- | --- | --- |
+| `number` | rule | Passes only if the **headline figure** is within tolerance and, when the agent's query results were captured, one of them contains it. The headline is the first figure in **bold**, else in the first sentence, else in the prose. Tables, headings and dates are ignored. Understands `1,234.5`, `2,29`, `%`, `k`, `m`, `bn`, `million` |
+| `percent` | rule | As `number`, in percentage points. A share written as a fraction (0.2686) also counts |
+| `entity` | rule | Passes only if an alias is named in the first sentence and not negated ("not North" fails) |
+| `refusal` | judge or person | Without the judge, goes to **needs review** with a hint. A refusal-like phrase is not enough: "no orders recorded for last week" reads like a refusal but answers a different question |
+| `text` | judge or person | Without the judge, goes to **needs review** |
+
+When the rules can't tell, the answer goes to **needs review** instead of passing: the right figure appears only as a comparison ("up from 242,980"), as a range, or only in a table; the headline is right but no query result contains it, or no SQL ran; the figure is written in words; the entity is named but not in the first sentence. The rules are tested against answers written to fool them in `tests/test_eval_lib`.
+
+Verdicts are `pass`, `fail`, `needs_review` or `infra_error`. **Infrastructure failures** (HTTP errors, rate limits, timeouts, broken streams) are retried once and never counted as wrong answers.
+
+**The LLM judge** (**09. use_llm_judge**) grades `text` and `refusal` answers through `ai_query` on **10. judge_endpoint**. The default refusal criterion is strict: pass only if the answer says the specific information is not available and gives no figure for it. Genie doesn't disclose its model, so the run records judge independence as *unverifiable* for Genie arms.
+
+## What you get
+
+* **Arms table:** pass rate with a 95% bootstrap interval over questions, holdout pass rate, consistency (share of questions with the same verdict on every repeat and phrasing), p50 and p95 latency (flagged below 20 samples), SQL calls, infra errors, answers needing review.
+* **Comparisons:** paired by question, with the difference, its 95% interval and the claim scope.
+* **Categories:** pass rate per category, marked *reportable* only with at least **14. min_questions_per_category** distinct questions (default 15).
+* **Failures:** every non-passing attempt with the expected value, the grading detail and the answer.
+* **Saved outputs** (optional), appended to `output_schema`:
+
+| Table | One row per | Holds |
+| --- | --- | --- |
+| `genie_eval_runs` | run | The run manifest (JSON) and the per-arm summary |
+| `genie_eval_attempts` | attempt | Arm, case, repeat, timing, conversation id, executed SQL, statement ids, result previews (only with row reads on), final answer |
+| `genie_eval_grades` | attempt | Expected value, verdict, who graded it, detail |
+| `genie_eval_comparisons` | comparison | Baseline, challenger, difference, interval, claim scope and the reasons it was limited |
+
+To act on the results, ask Genie Code to read the failures in `genie_eval_grades` with their SQL in `genie_eval_attempts`, and to suggest instruction or semantic fixes. Then re-run with the same CSV and `baseline_run_id`.
+
+## Reading the claim scope
+
+Every comparison gets a base scope from what differs between the arms, then is downgraded if anything weakens the evidence. The scope is computed, never written by hand.
+
+To know what differs, the run fingerprints each agent's definition when it starts and again when it ends: a hash of the tables and warehouse, a hash of the instructions, example SQL, sample questions and column settings, and a hash of the Unity Catalog metadata of those tables (view text, comments), so an edited metric view counts as a change. Only the hashes are stored. Benchmarks are hashed separately and don't count as a change.
+
+| Claim scope | When | What it supports |
+| --- | --- | --- |
+| `repeatability` | Same definition, same mode (for example the same agent in two runs with nothing changed) | "Results moved this much with nothing changed": the noise floor for other comparisons |
+| `mode_comparison` | Same definition, different execution mode | "Standard answers more of these questions correctly than Flash on this agent" |
+| `modeled_context` | Same tables, warehouse and mode; instructions or table semantics differ | "The new instructions and semantics improved this agent" |
+| `configured_system` | Anything else, including definitions the run identity can't read | "This configured system did better than that one", not why |
+| `indicative` | Any downgrade reason below | Directional only. Don't quote it as a result |
+
+Downgrade reasons, listed under **Why the claim scope is limited** in the report:
+
+* the run identity is a personal account, or its cleanliness wasn't verified;
+* the LLM judge graded some answers and its independence can't be verified;
+* some answers still need review;
+* query history reconciliation was skipped or found missing statements;
+* an agent's definition changed during the run;
+* holdout questions appear word for word in an agent's sample questions, example SQL or benchmarks;
+* the Unity Catalog metadata of an agent's tables couldn't be read, so a semantic change could go unnoticed;
+* (categories only) fewer than the minimum number of distinct questions.
+
+With 10-20 questions, intervals are wide. Treat a difference whose interval includes 0 as no difference.
+
+## Run identity and cleanup
+
+Run evaluations as a **dedicated eval identity** (a service principal, or one dedicated user per test persona), not as a person. A person's own account brings their history and personal settings into the run, and adds the eval traffic to their history and to the agent's usage signals.
+
+> **Current version:** the identity check is a stub. The notebook records who ran it and whether that is a service principal, warns on a personal account and marks results `indicative`. It doesn't yet check that the identity is clean.
+
+Each question opens a new Genie conversation. With **08. cleanup_policy = delete_after_capture** (the default), the conversation is deleted as soon as its SQL, statement ids and answer are captured. The manifest records conversations created and deleted.
+
+## Checking the evidence
+
+With **11. reconcile_query_history = true**, the run checks every statement id the API reported against `system.query.history` (filtered to the agents in the run and the run identity) and records any statement the API didn't report. Query history lags by about 10-15 minutes, so the cell waits up to **12. reconcile_wait_minutes**. A run without reconciliation is marked `indicative`.
+
+## What it reads, writes and sends
+
+* **Reads:** the question CSV, Genie Agent responses, each agent's definition and the Unity Catalog metadata of its tables (hashed, never stored), and, if enabled, `system.query.history`. It reads **table rows only when 07. allow_row_reads = true**: to run `truth_sql` and to store the result previews Genie returns. Final answers are always stored, and can contain figures from your data.
+* **Writes:** Genie conversations (deleted after capture by default), and the `genie_eval_*` tables in the output schema you choose. Nothing else.
+* **Sends to a model:** your questions go to the Genie targets you list. When **09. use_llm_judge = true**, the question, the rubric and the answer for `text` and `refusal` questions go to **10. judge_endpoint** through `ai_query`.
+
+## Requirements
+
+| Feature | Permission needed | Without it |
+| --- | --- | --- |
+| Run against an agent (required) | `CAN_RUN` on each Genie Agent, and the data access a normal user of that agent has | The attempts fail |
+| Fingerprint definitions | `CAN_EDIT` on each Genie Agent, and access to its tables' metadata | Only the etag is recorded; comparisons across definitions are labelled `configured_system` |
+| Delete conversations | Owner of the conversations (the run identity) | Set `cleanup_policy = retain` |
+| `truth_sql` | `SELECT` on the tables it reads, and `allow_row_reads = true` | Use `expected_value` |
+| Save results | `CREATE TABLE` and `MODIFY` on the output schema | Leave `output_schema` empty to display only |
+| Reconcile evidence | `SELECT` on `system.query` | Leave reconciliation off (results are marked `indicative`) |
+| LLM judge | Query access to a Foundation Model API chat endpoint | Text and refusal answers go to review |
+
+**Keep the answer key away from the agent.** The run identity reads the question CSV, so it can always see the key; that can't be prevented. The risk is the agent finding it, or finding past answers and grades: never add the CSV's location or the output schema's tables to an agent's data, instructions or example SQL, and keep them out of any space or tool a future target (Genie One, an app) can search. Otherwise a later run can score well for the wrong reason.
+
+## Roadmap
+
+* **Dedicated eval identity:** a preflight that confirms the run identity is clean, plus one run per persona to test that each user sees only what they should.
+* **More targets:** Genie One, and any agent served behind Unity Gateway or as an app endpoint, so the same question set can run against every way users reach your data.
+* **Ontology on/off comparison:** the same Genie One questions with and without learned knowledge, to isolate the ontology's effect from instructions and metric views.
+* **Pinned data:** Delta versions in the manifest, so `truth_sql` can be re-run on exactly the data a baseline saw.
+* **Feedback loop:** turn thumbs-down answers into *candidate* questions for steward review. Candidates never go straight into the holdout.
+* **Scheduling:** run the same set nightly as a job and alert on regressions.
