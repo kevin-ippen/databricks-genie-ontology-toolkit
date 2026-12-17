@@ -32,7 +32,7 @@ flowchart LR
 
 A first run of 25 questions with 2 phrasings, 2 arms and 5 repeats is 500 attempts. At 4 in parallel that is roughly 20-40 minutes, depending on the mode.
 
-**Re-testing after a change:** keep the CSV and `as_of` unchanged, set **13. baseline_run_id** to the earlier run, and run again. The comparison is refused if the question set, tolerances, `as_of` or resolved answer key differ.
+**Re-testing after a change:** keep the CSV, set **13. baseline_run_id** to the earlier run, and run again. The baseline is checked before the first question is sent. Each question has its own digest (text, phrasings, tolerances, rubric and resolved answer); questions that are new, removed or changed are left out of the comparison, and the report says how many and why. The run stops early if no question or no arm id is in both runs, or the scoring version differs. Relative questions (see [The question CSV](#the-question-csv)) are compared only between runs made on the same date.
 
 ## Targets
 
@@ -44,7 +44,7 @@ Set **02. targets** to one entry per arm, separated by commas or new lines: `kin
 | `genie_chat` | `genie_chat:01f0...=chat` | Chat mode through the conversation API. SQL, statement id and result are captured; each query's result is fetched by its statement id |
 | `genie_one`, `gateway_endpoint`, `app_endpoint` | | Planned (see [Roadmap](#roadmap)). The notebook stops with a clear message if you use them |
 
-The **first arm is the baseline** for the other arms in the run. Typical setups:
+The other arms in the run are compared with **18. baseline_arm** (an arm id; empty means the first arm). The report states which arm it used. Typical setups:
 
 * **Mode comparison:** the same agent as `FLASH` and `STANDARD`.
 * **Before and after:** a copy of the agent with the old instructions and one with the new, same tables, same mode.
@@ -72,7 +72,7 @@ One row per question. Only `question_id`, `question` and `answer_type` are alway
 
 **Writing questions that tell you something:**
 
-* **Pin dates.** Write "the week starting 30 November 2026", not "last week", unless the question is *about* relative time. Then set `as_of` and use `{as_of}` in `truth_sql`.
+* **Pin dates.** Write "the week starting 30 November 2026", not "last week", unless the question is *about* relative time. A question is relative when its `truth_sql` uses `{as_of}` or its `category` is `relative_time`. Genie reads "last week" from the day it answers, so a run with relative questions stops unless **05. as_of** is today (UTC; leave it empty). Say the convention in the question ("last Monday-to-Sunday week", "the last 7 days"), and expect relative questions to drop out of comparisons with runs from other days.
 * **Include the traps your data really has:** distinct counts that can't be summed across weeks, ratios with a governed denominator, codes that don't match how people talk (`GB-ENG` vs "UK"), amounts in more than one currency, and data that ends before today.
 * **Include questions the agent should decline.** A good refusal says the data isn't available and gives no figure.
 * **Have a steward sign off the key.** In testing, an answer key written without one was wrong on 1 question in 10: a governed, currency-converted measure existed that the author didn't know about.
