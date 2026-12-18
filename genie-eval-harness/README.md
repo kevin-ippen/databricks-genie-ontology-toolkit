@@ -73,7 +73,7 @@ One row per question. Only `question_id`, `question` and `answer_type` are alway
 | `truth_sql` | instead of `expected_value` | One read-only query (`SELECT` or `WITH ... SELECT`) whose first column of the first row is the answer. Anything else (several statements, writes, DDL) is rejected before the run. `{as_of}` is replaced by **05. as_of**. Reads table rows, so needs **07. allow_row_reads = true** |
 | `tolerance_abs`, `tolerance_rel` | no | Allowed difference. Defaults: 0.5% relative for numbers, 0.1 points for percentages. Set them before the first run, never after |
 | `rubric` | for text | What a correct answer must and must not contain. Also sharpens refusal grading |
-| `holdout` | no | `true` for questions kept out of tuning. Reported separately |
+| `holdout` | no | `true` for questions kept out of tuning. Reported separately, and their answers stay hidden (see [Holdout questions](#holdout-questions)) |
 | `created_at` | for holdout, when 16 is set | Date the question was written. With **16. ontology_frozen_at** set, holdout questions written before the freeze are rejected. With **06. output_schema** set, the harness also records when it first saw each holdout question, and rejects one first seen before the freeze (a `created_at` can be backdated; the first sighting can't) |
 | `steward`, `notes` | no | Who signed the answer off, and why the question is there |
 
@@ -127,7 +127,7 @@ Every try is logged with the attempt. Because scores leave platform errors out, 
 * **Arms table:** pass rate with a 95% interval over questions (Wilson when every question scored 0 or 1, else BCa bootstrap; `ci_method` says which), holdout pass rate, consistency (share of questions with the same verdict on every repeat and phrasing), `repeat_disagreement` (share of questions where one phrasing got different verdicts across repeats: the run's own noise), p50 and p95 latency (flagged below 20 samples; platform errors left out), SQL calls, the share of attempts per outcome, `pass_rate_platform_as_fail`, answers needing review.
 * **Comparisons:** paired by question, with the difference, its BCa 95% interval, the decision, the minimum detectable difference and the claim scope (see [Deciding whether a change helped](#deciding-whether-a-change-helped)).
 * **Categories:** pass rate per category, marked *reportable* only with at least **14. min_questions_per_category** distinct questions (default 15).
-* **Failures:** every non-passing attempt with the expected value, the grading detail and the answer.
+* **Failures:** every non-passing attempt on a dev question with the expected value, the grading detail and the answer. Holdout failures are counted but not shown (see [Holdout questions](#holdout-questions)).
 * **Saved outputs** (optional), appended to `output_schema`:
 
 | Table | One row per | Holds |
@@ -141,15 +141,24 @@ Every try is logged with the attempt. Because scores leave platform errors out, 
 | `genie_eval_scores` | rescoring (`02_rescore`) | When and by whom, a digest of the grades and reviews used, and the summary, bounds, categories, comparisons and scope as JSON (judge calibration and notes inside `resolution_json`). Append-only |
 | `genie_eval_judge_calibration` | rescoring a judged run (`02_rescore`) | Per answer type: the calibration key, the runs pooled, whether the judge is calibrated, the statistics and the rule. Append-only |
 
+## Holdout questions
+
+A holdout question measures the agent only while nobody tuning the agent has seen it, its answer or why it failed. The harness guards that in four ways:
+
+* **Leak check.** Before the first attempt, every holdout question is compared with each agent's sample questions, example SQL and benchmarks. A word-for-word match, a near match (at least 80% of the longer text's distinct words shared, so a light rewording still counts), or the expected value written as a literal in example SQL (within 0.05%; ignored for whole numbers under 100 and years, which are too common to mean anything) is a leak. The run warns, and its claims are `indicative`.
+* **Hidden results.** The report shows the number of holdout questions per arm, but hides `holdout_pass_rate` below 5 holdout questions, where it would give away single answers. Holdout failures are left out of the failures table.
+* **Revealing them** (**21. reveal_holdout = true**) shows holdout failures and retires those questions: the registry records who revealed them and in which run, and later runs score them as dev questions. Their CSV rows and digests don't change, so comparisons still work.
+* **Separate review.** Holdout answers needing review go to their own queue in `01_review` (below), never the ordinary one.
+
 To act on the results, ask Genie Code to read the failures in `genie_eval_grades` with their SQL in `genie_eval_attempts`, and to suggest instruction or semantic fixes. Then re-run with the same CSV and `baseline_run_id`.
 
 ## Reviewing answers and rescoring
 
-**`01_review`** shows the attempts graded **needs review**, one at a time. Set **01. output_schema**, **02. run_ids** (one or more runs) and **03. questions_path**, the question CSV the runs used: runs store a digest of each question, not its text, so a question is shown only if its text, phrasings, rubric and key are unchanged since the run. **04. shown** chooses what the reviewer sees (the answer, plus the SQL, plus the query results), **05. batch_size** how many per batch, **06. queue** which answers: `needs_review` (default), `calibration_sample` or `second_opinion` (see [Judge calibration](#judge-calibration)), or `outcome_appeal` (below).
+**`01_review`** shows the attempts graded **needs review**, one at a time. Set **01. output_schema**, **02. run_ids** (one or more runs) and **03. questions_path**, the question CSV the runs used: runs store a digest of each question, not its text, so a question is shown only if its text, phrasings, rubric and key are unchanged since the run. **04. shown** chooses what the reviewer sees (the answer, plus the SQL, plus the query results), **05. batch_size** how many per batch, **06. queue** which answers: `needs_review` (default), `calibration_sample` or `second_opinion` (see [Judge calibration](#judge-calibration)), `outcome_appeal` (below), or `holdout`. **07. i_tune_these_agents** is required for the holdout queue.
 
 * **Blind** (except outcome appeals, below): the card shows the question, answer type, expected answer, rubric, answer, SQL and results. It never shows the arm, mode, run, run label or an earlier verdict, and the order is shuffled.
 * **Pass, Fail or Unsure.** Fail and Unsure need a short note. Each click appends one row to `genie_eval_reviews`, which is append-only (updates and deletes are rejected). To change your mind, review again: your latest row counts.
-* **Holdout questions** aren't shown yet: the reviewer sees the expected answer, and a reviewer who also tunes the agent shouldn't see the holdout. A separate holdout queue is planned.
+* **Holdout questions** are shown only in **06. queue = holdout**, which holds the holdout answers needing review; the other queues leave them out and say how many are waiting. Reviewing shows the expected answer, so give this queue to someone who doesn't tune the agents. Answer **07. i_tune_these_agents**. The notebook also treats you as tuning an agent when you have edit or manage rights on it, granted directly or through its folder (rights admins inherit from the workspace root don't count). If you tune it, it warns, and each holdout question you review is retired, as with reveal. Every holdout review is recorded in `genie_eval_holdout_registry`.
 * The progress table shows, per run, answers needing review, resolved by people, ties, only Unsure, and not reviewed.
 
 How a verdict is resolved: **a person over the rules over the judge.** Each reviewer's latest verdict counts once; Unsure is left out. A strict majority of Pass and Fail decides (1 of 1, 2 of 2, 2 of 3). A tie stays unresolved and the attempt is queued for another reviewer.
@@ -207,7 +216,7 @@ Downgrade reasons, listed under **Why the claim scope is limited** in the report
 * (comparisons only) the arms' platform error rates differ by more than 5 points;
 * (comparisons only) fewer than 20 distinct questions, or fewer than 30 (no customer-facing improved or worse), or a run that predates the preregistered decision rule;
 * an agent's definition changed during the run;
-* holdout questions appear word for word in an agent's sample questions, example SQL or benchmarks;
+* holdout questions appear in an agent's sample questions, example SQL or benchmarks, word for word or nearly, or their expected value is written into example SQL (see [Holdout questions](#holdout-questions));
 * the Unity Catalog metadata of an agent's tables couldn't be read, so a semantic change could go unnoticed;
 * (categories only) fewer than the minimum number of distinct questions.
 
@@ -267,4 +276,3 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 * **Feedback loop:** turn thumbs-down answers into *candidate* questions for steward review. Candidates never go straight into the holdout.
 * **Scheduling:** run the same set nightly as a job and alert on regressions.
 * **Decision rule at both bounds:** dropping the "needs review" downgrade when the decision is the same with unresolved answers counted either way.
-* **Holdout review queue:** holdout answers reviewed by people who don't tune the agent.
