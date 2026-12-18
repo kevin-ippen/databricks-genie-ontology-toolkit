@@ -120,7 +120,7 @@ Other errors before acceptance (a wrong agent id, no permission) are platform er
 
 Every try is logged with the attempt. Because scores leave platform errors out, the Arms table also shows `pass_rate_platform_as_fail`, the pass rate with them counted as fails. If two arms' platform error rates differ by more than 5 points, their comparison is marked `indicative`.
 
-**The LLM judge** (**09. use_llm_judge**) grades `text` and `refusal` answers through `ai_query` on **10. judge_endpoint**. The default refusal criterion is strict: pass only if the answer says the specific information is not available and gives no figure for it. Genie doesn't disclose its model, so the run records judge independence as *unverifiable* for Genie arms.
+**The LLM judge** (**09. use_llm_judge**) grades `text` and `refusal` answers through `ai_query` on **10. judge_endpoint**. The default refusal criterion is strict: pass only if the answer says the specific information is not available and gives no figure for it. Genie doesn't disclose its model, so the run records judge independence as *unverifiable* for Genie arms. The judge's reply must start with PASS or FAIL (after optional formatting or "Verdict:"); anything else goes to **needs review**. The run records the judge endpoint, a digest of the judge prompt and reply parsing, and a digest of the question set: together they are the judge's calibration key (see [Judge calibration](#judge-calibration)).
 
 ## What you get
 
@@ -137,13 +137,14 @@ Every try is logged with the attempt. Because scores leave platform errors out, 
 | `genie_eval_grades` | attempt | Expected value, verdict, who graded it, detail |
 | `genie_eval_comparisons` | comparison | Baseline, challenger, difference, interval, claim scope and the reasons it was limited |
 | `genie_eval_reviews` | review click (`01_review`) | Attempt, reviewer, verdict, note, why it was queued, what was shown, whether it was blind, the question's digest. Append-only |
-| `genie_eval_scores` | rescoring (`02_rescore`) | When and by whom, a digest of the grades and reviews used, and the summary, bounds, categories, comparisons and scope as JSON. Append-only |
+| `genie_eval_scores` | rescoring (`02_rescore`) | When and by whom, a digest of the grades and reviews used, and the summary, bounds, categories, comparisons and scope as JSON (judge calibration and notes inside `resolution_json`). Append-only |
+| `genie_eval_judge_calibration` | rescoring a judged run (`02_rescore`) | Per answer type: the calibration key, the runs pooled, whether the judge is calibrated, the statistics and the rule. Append-only |
 
 To act on the results, ask Genie Code to read the failures in `genie_eval_grades` with their SQL in `genie_eval_attempts`, and to suggest instruction or semantic fixes. Then re-run with the same CSV and `baseline_run_id`.
 
 ## Reviewing answers and rescoring
 
-**`01_review`** shows the attempts graded **needs review**, one at a time. Set **01. output_schema**, **02. run_ids** (one or more runs) and **03. questions_path**, the question CSV the runs used: runs store a digest of each question, not its text, so a question is shown only if its text, phrasings, rubric and key are unchanged since the run. **04. shown** chooses what the reviewer sees (the answer, plus the SQL, plus the query results), **05. batch_size** how many per batch.
+**`01_review`** shows the attempts graded **needs review**, one at a time. Set **01. output_schema**, **02. run_ids** (one or more runs) and **03. questions_path**, the question CSV the runs used: runs store a digest of each question, not its text, so a question is shown only if its text, phrasings, rubric and key are unchanged since the run. **04. shown** chooses what the reviewer sees (the answer, plus the SQL, plus the query results), **05. batch_size** how many per batch, **06. queue** which answers: `needs_review` (default), `calibration_sample` or `second_opinion` (see [Judge calibration](#judge-calibration)).
 
 * **Blind:** the card shows the question, answer type, expected answer, rubric, answer, SQL and results. It never shows the arm, mode, run, run label or an earlier verdict, and the order is shuffled.
 * **Pass, Fail or Unsure.** Fail and Unsure need a short note. Each click appends one row to `genie_eval_reviews`, which is append-only (updates and deletes are rejected). To change your mind, review again: your latest row counts.
@@ -158,6 +159,27 @@ How a verdict is resolved: **a person over the rules over the judge.** Each revi
 * **Checks itself:** with no reviews applied, the rescore must reproduce the summary the run saved, or it stops. (A run scored with another `eval_lib` version is rescored with a warning instead, since the numbers can move for that reason too.)
 * **Appends** one row to `genie_eval_scores` and never changes the run's rows. If grades, reviews and scoring code are the same as at the last rescore, nothing is appended.
 * **"Some answers still need review"** stays among the claim scope's downgrade reasons until every such answer is resolved.
+
+## Judge calibration
+
+The judge's verdicts limit the claim scope until people have checked enough of them. Calibration is measured per answer type (`text`, `refusal`) and pools every run in the schema with the same **calibration key**: judge endpoint, judge prompt digest and question set digest. Change any of the three and calibration starts again. A single small run won't calibrate; plan on roughly 55 to 70 reviewed judge verdicts per answer type, from at least 15 questions.
+
+1. **Label.** In `01_review`, set **06. queue = calibration_sample** and give the runs that share a key. The queue holds judged answers, at most 2 per question, judge passes first (a false pass is the costly mistake). Reviews are blind as usual. Your verdict also replaces the judge's for that attempt when the run is rescored.
+2. **Second opinions.** **06. queue = second_opinion** gives a fixed 10% of answers that exactly one person resolved to a different reviewer. Their agreement rate is reported next to the judge's, so you can see how hard the questions are for people too.
+3. **Rescore.** `02_rescore` pools the runs, computes the statistics, appends them to `genie_eval_judge_calibration` and applies them to the claim scope.
+
+The rule is fixed before any label is seen and recorded in each run's manifest. The judge is calibrated for an answer type when all of these hold:
+
+| Gate | Default |
+| --- | --- |
+| Human labels on judge passes | at least 40, from at least 15 questions |
+| False passes (judge pass, person fail): 95% Wilson upper bound | at most 10% |
+| Human fail labels | at least 10 |
+| Agreement: Cohen's kappa, weighted back to the judge's real pass/fail mix | at least 0.6 |
+
+Only blind `calibration_sample` and `second_opinion` reviews are labels. Appeals and ordinary review of **needs review** answers never count, and a tie or only Unsure is no label. With zero false passes the bound needs 35 labels; one false pass needs 53; two need 69.
+
+When every answer type the judge still decides in a run is calibrated, the run's "LLM judge independence unverifiable" downgrade is replaced by a note giving the measured false-pass rate. Calibration never changes a pass rate: it only changes what the run can claim. Answers a person has already resolved don't count as judged.
 
 ## Reading the claim scope
 
@@ -176,7 +198,7 @@ To know what differs, the run fingerprints each agent's definition when it start
 Downgrade reasons, listed under **Why the claim scope is limited** in the report:
 
 * the run identity is a personal account, or its cleanliness wasn't verified;
-* the LLM judge graded some answers and its independence can't be verified;
+* the LLM judge graded some answers, its independence can't be verified, and it isn't calibrated against people for those answer types (see [Judge calibration](#judge-calibration));
 * some answers still need review (cleared by reviewing them in `01_review` and running `02_rescore`);
 * query history reconciliation was skipped or found missing statements;
 * (comparisons only) the arms' platform error rates differ by more than 5 points;
@@ -202,7 +224,7 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 ## What it reads, writes and sends
 
 * **Reads:** the question CSV, Genie Agent responses, each agent's definition and the Unity Catalog metadata of its tables (hashed, never stored), and, if enabled, `system.query.history`. It runs `truth_sql` and stores the result previews Genie returns **only when 07. allow_row_reads = true**. Those previews (up to 200 rows per query) are always read in memory, from the statement execution API, for the result check. Final answers are always stored, and can contain figures from your data.
-* **Writes:** Genie conversations (deleted after capture by default), and the `genie_eval_*` tables in the output schema you choose (`01_review` and `02_rescore` append to `genie_eval_reviews` and `genie_eval_scores` there). Nothing else.
+* **Writes:** Genie conversations (deleted after capture by default), and the `genie_eval_*` tables in the output schema you choose (`01_review` and `02_rescore` append to `genie_eval_reviews`, `genie_eval_scores` and `genie_eval_judge_calibration` there). Nothing else.
 * **Sends to a model:** your questions go to the Genie targets you list. When **09. use_llm_judge = true**, the question, the rubric and the answer for `text` and `refusal` questions go to **10. judge_endpoint** through `ai_query`.
 
 ## Requirements
@@ -229,6 +251,5 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 * **Pinned data:** Delta versions in the manifest, so `truth_sql` can be re-run on exactly the data a baseline saw.
 * **Feedback loop:** turn thumbs-down answers into *candidate* questions for steward review. Candidates never go straight into the holdout.
 * **Scheduling:** run the same set nightly as a job and alert on regressions.
-* **Judge calibration:** a blind human review of a sample of the judge's verdicts, to measure how often it agrees with people before its verdicts count.
 * **Decision rule:** a minimum detectable difference for each comparison, and dropping the "needs review" downgrade when the decision is the same at both bounds.
 * **Holdout review queue:** holdout answers reviewed by people who don't tune the agent.
