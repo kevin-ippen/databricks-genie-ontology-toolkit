@@ -74,7 +74,7 @@ One row per question. Only `question_id`, `question` and `answer_type` are alway
 | `tolerance_abs`, `tolerance_rel` | no | Allowed difference. Defaults: 0.5% relative for numbers, 0.1 points for percentages. Set them before the first run, never after |
 | `rubric` | for text | What a correct answer must and must not contain. Also sharpens refusal grading |
 | `holdout` | no | `true` for questions kept out of tuning. Reported separately |
-| `created_at` | for holdout, when 16 is set | Date the question was written. With **16. ontology_frozen_at** set, holdout questions written before the freeze are rejected |
+| `created_at` | for holdout, when 16 is set | Date the question was written. With **16. ontology_frozen_at** set, holdout questions written before the freeze are rejected. With **06. output_schema** set, the harness also records when it first saw each holdout question, and rejects one first seen before the freeze (a `created_at` can be backdated; the first sighting can't) |
 | `steward`, `notes` | no | Who signed the answer off, and why the question is there |
 
 **Writing questions that tell you something:**
@@ -124,8 +124,8 @@ Every try is logged with the attempt. Because scores leave platform errors out, 
 
 ## What you get
 
-* **Arms table:** pass rate with a 95% bootstrap interval over questions, holdout pass rate, consistency (share of questions with the same verdict on every repeat and phrasing), p50 and p95 latency (flagged below 20 samples; platform errors left out), SQL calls, the share of attempts per outcome, `pass_rate_platform_as_fail`, answers needing review.
-* **Comparisons:** paired by question, with the difference, its 95% interval and the claim scope.
+* **Arms table:** pass rate with a 95% interval over questions (Wilson when every question scored 0 or 1, else BCa bootstrap; `ci_method` says which), holdout pass rate, consistency (share of questions with the same verdict on every repeat and phrasing), `repeat_disagreement` (share of questions where one phrasing got different verdicts across repeats: the run's own noise), p50 and p95 latency (flagged below 20 samples; platform errors left out), SQL calls, the share of attempts per outcome, `pass_rate_platform_as_fail`, answers needing review.
+* **Comparisons:** paired by question, with the difference, its BCa 95% interval, the decision, the minimum detectable difference and the claim scope (see [Deciding whether a change helped](#deciding-whether-a-change-helped)).
 * **Categories:** pass rate per category, marked *reportable* only with at least **14. min_questions_per_category** distinct questions (default 15).
 * **Failures:** every non-passing attempt with the expected value, the grading detail and the answer.
 * **Saved outputs** (optional), appended to `output_schema`:
@@ -135,7 +135,8 @@ Every try is logged with the attempt. Because scores leave platform errors out, 
 | `genie_eval_runs` | run | The run manifest (JSON) and the per-arm summary |
 | `genie_eval_attempts` | attempt | Arm, case, repeat, timing, outcome and its detail, every try, where the evidence came from (`stream`, `message` or `recovered_message`), conversation and message ids, executed SQL, statement ids, result previews (only with row reads on), final answer |
 | `genie_eval_grades` | attempt | Expected value, verdict, who graded it, detail |
-| `genie_eval_comparisons` | comparison | Baseline, challenger, difference, interval, claim scope and the reasons it was limited |
+| `genie_eval_holdout_registry` | holdout event (append-only) | When the harness first saw each holdout question (by a hash of its question and phrasings) and when it was exposed, by whom and why. Exposed questions are scored as dev questions from then on |
+| `genie_eval_comparisons` | comparison | Baseline, challenger, difference, interval, decision, its basis and p-value, minimum detectable difference, the preregistered minimum improvement, claim scope and the reasons it was limited |
 | `genie_eval_reviews` | review click (`01_review`) | Attempt, reviewer, verdict, note, why it was queued, what was shown, whether it was blind, the question's digest. Append-only |
 | `genie_eval_scores` | rescoring (`02_rescore`) | When and by whom, a digest of the grades and reviews used, and the summary, bounds, categories, comparisons and scope as JSON (judge calibration and notes inside `resolution_json`). Append-only |
 | `genie_eval_judge_calibration` | rescoring a judged run (`02_rescore`) | Per answer type: the calibration key, the runs pooled, whether the judge is calibrated, the statistics and the rule. Append-only |
@@ -204,12 +205,24 @@ Downgrade reasons, listed under **Why the claim scope is limited** in the report
 * some answers still need review (cleared by reviewing them in `01_review` and running `02_rescore`);
 * query history reconciliation was skipped or found missing statements;
 * (comparisons only) the arms' platform error rates differ by more than 5 points;
+* (comparisons only) fewer than 20 distinct questions, or fewer than 30 (no customer-facing improved or worse), or a run that predates the preregistered decision rule;
 * an agent's definition changed during the run;
 * holdout questions appear word for word in an agent's sample questions, example SQL or benchmarks;
 * the Unity Catalog metadata of an agent's tables couldn't be read, so a semantic change could go unnoticed;
 * (categories only) fewer than the minimum number of distinct questions.
 
-With 10-20 questions, intervals are wide. Treat a difference whose interval includes 0 as no difference.
+### Deciding whether a change helped
+
+Each comparison ends in one decision, fixed by a rule set before the run:
+
+* **Before the run:** set **19. min_improvement_points** (default 5) and, optionally, **20. hypothesis**. Both are recorded in the manifest before the first question is sent.
+* **`improved`:** the difference is significant and at least the minimum improvement. **`below_minimum`:** significant, but smaller than that.
+* **`worse`:** any significant drop, even one smaller than the minimum. Missing a regression is the costlier mistake.
+* **`no_detectable_difference`:** not significant. Read it next to `mdd`, the smallest difference the comparison could have detected (80% power, from the observed spread of per-question differences). With 30 questions that is often 20 points or more, so "no detectable difference" is not "no effect".
+* **What decides:** below 30 questions, an exact sign-flip test on the per-question differences (two-sided, 5%; `p_value`); from 30, whether the BCa 95% interval excludes 0. The interval is always shown, but only one of them decides, so the report never gives two answers.
+* **Floors:** below 20 questions a comparison is shown but downgraded; below 30 it gets a decision but is `indicative`, so no customer-facing improved or worse. Categories show pass rates only; they aren't compared yet.
+
+For the run-to-run noise floor, run the same arms twice with nothing changed: that comparison is labelled `repeatability`, and its difference is what to quote alongside other comparisons. Runs saved before the decision rule existed are rescored with the reason "decision rule not preregistered".
 
 ## Run identity and cleanup
 
@@ -253,5 +266,5 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 * **Pinned data:** Delta versions in the manifest, so `truth_sql` can be re-run on exactly the data a baseline saw.
 * **Feedback loop:** turn thumbs-down answers into *candidate* questions for steward review. Candidates never go straight into the holdout.
 * **Scheduling:** run the same set nightly as a job and alert on regressions.
-* **Decision rule:** a minimum detectable difference for each comparison, and dropping the "needs review" downgrade when the decision is the same at both bounds.
+* **Decision rule at both bounds:** dropping the "needs review" downgrade when the decision is the same with unresolved answers counted either way.
 * **Holdout review queue:** holdout answers reviewed by people who don't tune the agent.
