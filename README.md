@@ -4,7 +4,7 @@ Notebooks and a Genie Code skill for making Unity Catalog data **answerable by G
 
 | Solution | Answers | You run it | You get |
 | --- | --- | --- | --- |
-| [**Genie Ontology Readiness Assessment**](genie-readiness-notebook/) | *How ready is this catalog for Genie, and what do we fix first?* | Before you start, and after every change | Coverage and semantic-quality scores, ranked gaps, drill-downs, trend tables |
+| [**Genie Ontology Readiness Assessment**](genie-readiness-notebook/) | *How ready is this catalog for Genie, and what do we fix first?* | Before you start, and after every change | Coverage and semantic-quality scores, ranked gaps, drill-downs, trend tables; optionally scoped to one team's slice and checked against a domain blueprint, with a draft fix pack |
 | [**Semantic Migration Bootstrap**](semantic-migration-bootstrap/) | *How do we move our Power BI models, reports and glossaries to metric views, Pages, domains and Genie Agents safely?* | Once per migration project | An inventory of everything in scope, a Genie Code playbook that converts with `/importBI` behind steward approval gates, and a pass/fail check of your key numbers against Power BI |
 | [**Genie Eval Harness**](genie-eval-harness/) | *Does the Genie Agent answer our questions correctly, and did the last change make it better or worse?* | Before go-live, and after every change to instructions or semantics | Pass rates with intervals, consistency, paired before/after and mode comparisons, the executed SQL behind every answer, and a claim scope for each result |
 
@@ -40,7 +40,7 @@ flowchart TB
 ## Quick start
 
 1. **Clone this repo** into your workspace as a [Git folder](https://docs.databricks.com/aws/en/repos/git-operations-with-repos/), or import the folders.
-2. **Assess.** Open `genie-readiness-notebook/`, set `catalogs` to the catalogs your BI reports read from and `output_schema` to a staging schema (for example `main.semantic_migration`), and **Run all**.
+2. **Assess.** Open `genie-readiness-notebook/`, set `catalogs` to the catalogs your BI reports read from and `output_schema` to a staging schema (for example `main.semantic_migration`), and **Run all**. To assess one team's objects instead of the whole catalog, set `slice` (for example `main.sales.*`) and, optionally, `blueprint_path` to a domain hierarchy from `templates/blueprint.yaml`; see [Slice mode and domain blueprint](genie-readiness-notebook/README.md#slice-mode-and-domain-blueprint).
 3. **Bootstrap.** Open `semantic-migration-bootstrap/00_bootstrap`, set the same staging catalog and schema, point it at your Power BI files and documents (volume, workspace folder or SharePoint), and **Run all**.
 4. **Migrate.** Open the generated `KICKOFF.md`, open [Genie Code](https://docs.databricks.com/aws/en/genie-code/skills/), and paste Prompt 1. Work through the six phases, one wave of data products at a time.
 5. **Re-assess** the target catalog after each wave and compare with the baseline.
@@ -57,13 +57,13 @@ Both solutions apply the same Genie ontology readiness practices. The assessment
 | Curated gold layer with keys and documented tables | Metadata Richness, Relationships & Modeling | Source resolution and profiling gate before any join |
 | KPIs as governed [metric views](https://docs.databricks.com/aws/en/uc-semantics/metric-views/), stated grain, profiled joins, commented at view, field and measure level | Metrics, description quality, metric consistency | Profiling gate, `/importBI` output review, reconciliation against Power BI (`01_reconcile`) |
 | Business vocabulary as synonyms and [Pages](https://docs.databricks.com/aws/en/uc-semantics/) | Business vocabulary | Glossary extraction, collision register, Page drafts |
-| Business-aligned [domains](https://docs.databricks.com/aws/en/uc-semantics/domains/) with stewards and certification | Domains & Stewardship | Domain proposal and taxonomy lint |
+| Business-aligned [domains](https://docs.databricks.com/aws/en/uc-semantics/domains/) with stewards and certification | Domains & Stewardship; blueprint check (one leaf domain, owner, keys per object) | Domain proposal and taxonomy lint |
 | Focused [Genie Agents](https://docs.databricks.com/aws/en/genie-agents/best-practices/) on metric views, with [benchmarks](https://docs.databricks.com/aws/en/genie-agents/monitor/) | Genie Agents | Agent specs, 2-4 phrasings per benchmark, re-run after every change with the eval harness |
 | Security in Unity Catalog, never in reports or agent instructions | UC Foundation (access) | Power BI roles mapped to row filters, masks and ABAC |
 
 ## Safe by default
 
-* The assessment and the bootstrap **read metadata and files, never table rows**, and write only to the locations you choose.
+* The assessment and the bootstrap **read metadata and files, never table rows**, and write only to the locations you choose. The assessment's blueprint fix pack is draft SQL for a steward to review; it is never run.
 * The eval harness sends your questions to the Genie Agents you name and stores their answers. It reads table rows **only when you opt in** (`allow_row_reads`), to compute answer keys from SQL and keep result previews. It deletes the Genie conversations it creates once each answer is captured.
 * Nothing is created in Unity Catalog (beyond the staging schema) until you approve a migration wave in Genie Code.
 * Model calls are optional, can be switched off, and go only to Databricks model endpoints (`ai_query`, `ai_parse_document`). Each README lists exactly what is read, written and sent.
