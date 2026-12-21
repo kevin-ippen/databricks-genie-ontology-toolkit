@@ -1,0 +1,37 @@
+# Domain blueprint for the Genie readiness notebook (widget 22).
+#
+# The hierarchy is enterprise > sub-domain > leaf, to any depth. Only leaves (domains with no
+# children) hold objects. Every domain needs an owner; a leaf can also name a steward, who is
+# proposed first when the fix pack drafts an owner change.
+#
+# Each object's actual domain comes from the UC tag named by tag_key (table, then schema, then
+# catalog). `objects` is optional and says where an object should live; when the listing and
+# the tag disagree, the listing wins and the fix pack drafts the tag change.
+#
+# Object patterns: catalog.schema.table or catalog.schema.*  (no other wildcards).
+# Names are case-insensitive. Replace every <placeholder> before use.
+
+tag_key: domain
+
+domains:
+  - name: enterprise
+    owner: <data-governance-group>
+    children:
+      - name: <business-unit>
+        owner: <bu-data-owners-group>
+        children:
+          - name: <leaf-domain-a>
+            owner: <leaf-a-owners-group>
+            steward: <leaf-a-stewards-group>
+            objects:
+              - <catalog>.<schema_a>.*
+              - <catalog>.<shared_schema>.<table>
+          - name: <leaf-domain-b>
+            owner: <leaf-b-owners-group>
+            objects:
+              - <catalog>.<schema_b>.*
+      - name: <other-business-unit>
+        owner: <other-bu-owners-group>
+        children:
+          - name: <leaf-domain-c>
+            owner: <leaf-c-owners-group>

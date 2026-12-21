@@ -45,7 +45,8 @@ To act on the results, ask Genie Code to read `report.md` (or the `genie_readine
 ## What it reads, writes and sends
 
 * **Reads:** `<catalog>.information_schema`, tags and constraints, metric-view definitions, and Genie Agent settings. If enabled, it also reads `system.access.audit`, `system.access.table_lineage` and `system.query.history`. It never reads table rows.
-* **Writes:** nothing, except to the output target you choose.
+* **Writes:** nothing, except to the output target you choose. The blueprint fix pack is a draft file and table; the notebook never runs it.
+* **Also reads** (only when `blueprint_path` is set): the blueprint YAML file you point it at.
 * **Sends to a model** (only when `use_fmapi = true`): through `ai_query`, to the endpoint in `llm_endpoint`. This means the names and descriptions of sampled tables and metric views, up to 30 column names, types and comments each, and for the vocabulary check, Genie conversation titles plus the words that didn't match. Conversation titles are users' questions and can contain business context. Set `use_fmapi = false` to send nothing to any model.
 
 ## Requirements
@@ -128,6 +129,48 @@ When a signal can't be read, its weight is spread across that pillar's other sig
 
 Objects with no description at all are counted on the coverage axis (Metadata Richness), not here, so the two scores don't double-penalize.
 
+## Slice mode and domain blueprint
+
+Two optional widgets narrow the assessment to the objects one team owns and check them against a domain hierarchy you write down. Leave both blank and the notebook behaves exactly as before.
+
+**Slice (widget 21).** A comma-separated list of `catalog.schema.table` or `catalog.schema.*` entries. When set:
+
+* coverage is scored on the slice instead of the focus set (metric views in the slice are still scored by the Metrics pillar, not as focus tables);
+* slice objects are scored even if their schema matches `exclude_schema_pattern`, and the notes say which ones;
+* every slice catalog must also be in `01. catalogs`, an entry that matches nothing gets a note (usually a typo or missing access), and a slice that matches nothing at all stops the run.
+
+**Domain blueprint (widget 22).** A YAML file, in the workspace or a volume, that describes the hierarchy: enterprise > sub-domain > leaf, to any depth, with an `owner` on every domain and an optional `steward` on a leaf. Start from [templates/blueprint.yaml](templates/blueprint.yaml).
+
+* An object's domain comes from the UC tag named by `tag_key` (default `domain`), resolved table, then schema, then catalog. This is the same tag Discover Domains use.
+* A leaf can also list `objects` (same patterns as the slice). A listing says where an object should live: when it disagrees with the tag, the listing wins and the fix pack drafts the tag change.
+* Problems in the file itself (a duplicate domain name, a bad pattern, a missing owner) are printed and reported. A blueprint with no leaves stops the run.
+
+The check runs on the slice if one is set, otherwise on the focus set, and gives each object one row with these findings:
+
+| Finding | Meaning |
+| --- | --- |
+| `no_domain` | Untagged and not listed under any leaf |
+| `tag_unknown` | The domain tag names a domain that isn't in the blueprint |
+| `tag_not_leaf` | The domain tag names a parent domain, not a leaf |
+| `listed_twice` | Listed under more than one leaf |
+| `tag_disagrees` | The domain tag differs from the leaf the blueprint lists it under |
+| `no_owner` | Owned by a person, with no steward tag (the same test as the Domains & Stewardship pillar) |
+| `defined_twice` | The same table name resolves to a different leaf elsewhere in scope |
+| `no_keys` | A table with no primary key declared (views are exempt). Skipped if constraints can't be read |
+
+The report shows the count per finding, the share of objects with none, and any leaf with nothing in scope. The blueprint check is a pass/fail list for a steward; it does not change the coverage score.
+
+**Fix pack.** For each finding with a mechanical fix, the notebook drafts SQL for a steward to review, as `fix_pack.sql` and in the `draft_sql` column of `genie_readiness_blueprint`. **Nothing is run.**
+
+| Fix | Drafted when | Form |
+| --- | --- | --- |
+| Domain tag | The blueprint lists the object under one leaf and its tag is missing or different | `ALTER ... SET TAGS`, ready to review |
+| Owner | `no_owner`, and the object has a leaf | `ALTER ... SET OWNER TO` the leaf's steward, else its owner, ready to review |
+| Description | The object has no meaningful description | `COMMENT ON` placeholder, commented out: write the text first |
+| Primary key | `no_keys` | `ADD CONSTRAINT ... PRIMARY KEY`, commented out: choose the key columns first |
+
+A typical loop: run with the slice and blueprint, have the steward apply the reviewed fix pack, then run again. Both runs land in the same tables, so the before and after can be compared per finding.
+
 ## Parameters
 
 **Scope**
@@ -161,6 +204,13 @@ Objects with no description at all are counted on the coverage axis (Metadata Ri
 | 19 | llm_sample_size | 40 | Tables and metric views scored by the description rubric |
 | 20 | max_genie_conversations | 300 | Genie conversation titles read for the vocabulary check |
 
+**Slice and blueprint** (see [Slice mode and domain blueprint](#slice-mode-and-domain-blueprint))
+
+| # | Widget | Default | Meaning |
+| --- | --- | --- | --- |
+| 21 | slice | (blank) | Comma-separated `catalog.schema.table` or `catalog.schema.*`. Blank = whole catalog (focus set) |
+| 22 | blueprint_path | (blank) | Domain blueprint YAML: a workspace path or `/Volumes/...` path. Blank = skip the blueprint check |
+
 **Output**
 
 | # | Widget | Default | Meaning |
@@ -182,8 +232,9 @@ In `auto` mode the notebook writes to every target you configured. If none is co
 | `genie_readiness_pillars` | Pillar or check (`axis` = coverage or quality) | Trends per pillar, signals and gaps |
 | `genie_readiness_drilldown` | Drill-down row (JSON) | The specific tables, columns, measures and terms behind each gap |
 | `genie_readiness_tables` | Table in scope | Every flag per table: focus, gold, described, keyed, domain, certified, fresh, usage |
+| `genie_readiness_blueprint` | Object checked against the blueprint (only when one is set) | Its leaf, tag, listing, findings, `ok`, and the drafted fix SQL; compare runs to see gaps close |
 
-**Files**, under `<target>/<run_id>/`: `report.html` (the visual report, shareable as-is), `report.md`, `report.json`, `drilldown.csv` and `tables.csv`.
+**Files**, under `<target>/<run_id>/`: `report.html` (the visual report, shareable as-is), `report.md`, `report.json`, `drilldown.csv` and `tables.csv`, plus `blueprint.csv` and `fix_pack.sql` when a blueprint is set.
 
 To track progress, [schedule the notebook as a job](https://docs.databricks.com/aws/en/jobs/) with an `output_schema`, then chart `overall_score` and `semantic_quality_score` from `genie_readiness_runs` by `assessed_at`. During a migration, run it on the target catalog after each wave; the migration playbook compares the result with the baseline.
 
@@ -198,13 +249,18 @@ The heuristics are plain constants at the top of two cells, so they can be adapt
 
 | Cells | Purpose |
 | --- | --- |
-| 1-3 | About, widgets, parameter validation |
-| 4-5 | Pillar definitions and scoring rules; SQL, access and source helpers |
-| 6 | Table inventory: focus set, quality flags, access, ownership, usage |
-| 7-9 | Probes: coverage pillars 1-4, pillars 5-7, semantic quality checks |
-| 10-11 | Run coverage; run semantic quality |
-| 12-13 | Report; drill-downs |
-| 14 | Persist outputs |
+| 1-2 | About, widgets |
+| 3 | Loads `readiness_lib` (slice and blueprint logic) |
+| 4 | Parameter validation, slice and blueprint parsing |
+| 5-6 | Pillar definitions and scoring rules; SQL, access and source helpers |
+| 7 | Table inventory: focus set (or slice), quality flags, access, ownership, usage |
+| 8-10 | Probes: coverage pillars 1-4, pillars 5-7, semantic quality checks |
+| 11-12 | Run coverage; run semantic quality |
+| 13 | Blueprint check and fix pack |
+| 14-15 | Report; drill-downs |
+| 16 | Persist outputs |
+
+The slice and blueprint logic lives in [readiness_lib](readiness_lib), with unit tests in [tests/test_readiness_lib](tests/test_readiness_lib) (run it after changing the library; it ends with an assert). You only ever run the main notebook.
 
 ## Limitations
 
@@ -213,6 +269,9 @@ The heuristics are plain constants at the top of two cells, so they can be adapt
 * The vocabulary check uses conversation titles (usually the opening question), not every follow-up message.
 * The business-user access check needs grant visibility (catalog owner or `MANAGE`); otherwise it is skipped.
 * In `audit` mode, Genie signals are workspace-wide rather than scoped to the catalog.
+* Slice and blueprint patterns support `catalog.schema.table` and `catalog.schema.*` only, with no other wildcards.
+* `defined_twice` compares table names only; two different tables that happen to share a name are flagged for a person to judge.
+* The fix pack drafts domain-tag changes only for objects the blueprint lists; an object with only a wrong tag is reported, but the right leaf is left to the steward.
 
 ## Learn more
 
