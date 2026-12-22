@@ -15,10 +15,10 @@
 flowchart LR
     Q["Question CSV<br/>phrasings, key,<br/>tolerances, holdout"] --> L["Lock<br/>dataset digest<br/>+ key digest"]
     L --> R["Run<br/>arms x phrasings x repeats,<br/>shuffled"]
-    T["Targets<br/>Genie Agent<br/>Flash / Standard / Chat"] --> R
+    T["Targets<br/>Genie Agent Flash / Standard / Chat,<br/>gateway model services"] --> R
     R --> E["Evidence<br/>answer + executed SQL<br/>+ results"]
     E --> G["Grade<br/>rules, optional judge"]
-    E -. optional .-> H["Reconcile with<br/>query history"]
+    E -. optional .-> H["Reconcile with<br/>query history,<br/>gateway usage"]
     G --> M["Metrics, paired<br/>comparisons,<br/>claim scope"]
     H --> M
     M --> O[("genie_eval_*<br/>tables")]
@@ -43,19 +43,31 @@ A first run of 25 questions with 2 phrasings, 2 arms and 5 repeats is 500 attemp
 
 ## Targets
 
-Set **02. targets** to one entry per arm, separated by commas or new lines: `kind:agent_id:MODE=arm_id`.
+Set **02. targets** to one entry per arm, separated by commas or new lines: `kind:ref:MODE=arm_id`. For Genie the ref is the agent id; for a model service it is `gateway:` followed by the service's full name.
 
 | Kind | Example | Notes |
 | --- | --- | --- |
 | `genie_agent` | `genie_agent:01f0...:FLASH=flash` | Agent mode through the responses API. The mode must be `FLASH` or `STANDARD`, always set explicitly. The full trace (each SQL call, its result and the final answer) is captured |
 | `genie_chat` | `genie_chat:01f0...=chat` | Chat mode through the conversation API. SQL, statement id and result are captured; each query's result is fetched by its statement id |
-| `genie_one`, `gateway_endpoint`, `app_endpoint` | | Planned (see [Roadmap](#roadmap)). The notebook stops with a clear message if you use them |
+| `openai` | `openai:gateway:system.ai.gpt-5-4-mini=model` | A Unity Gateway model service through the OpenAI-compatible Chat Completions API, or the Responses API with `:responses` at the end. The model gets the question only, with no tools and no data access. Graded on the answer alone (see [Model services through Unity Gateway](#model-services-through-unity-gateway)) |
+| `genie_one`, `genie_one_mcp`, `mcp`, `app`, `gateway_endpoint`, `app_endpoint` | | Planned (see [Roadmap](#roadmap)). The notebook stops with a clear message if you use them |
 
 The other arms in the run are compared with **18. baseline_arm** (an arm id; empty means the first arm). The report states which arm it used. Typical setups:
 
 * **Mode comparison:** the same agent as `FLASH` and `STANDARD`.
 * **Before and after:** a copy of the agent with the old instructions and one with the new, same tables, same mode.
 * **Over time:** one arm, compared with an earlier run through `baseline_run_id`. If the agent's definition changed in between, the comparison says so (see [Reading the claim scope](#reading-the-claim-scope)).
+* **Against a plain model:** the agent next to a gateway model service, to see what the agent's data access and semantics add over a model that only reads the question.
+
+### Model services through Unity Gateway
+
+`openai:gateway:<catalog.schema.service>` sends each question to a Unity Gateway model service: through Chat Completions by default, or the Responses API with `:responses` at the end (`openai:gateway:system.ai.gpt-5-4-mini:responses=model`).
+
+* **One request per try, no tools.** Requests use `temperature` 0 and no `seed`: some services reject `seed`, and in testing it didn't make answers repeatable. Keep repeats. Temperature 0 made answers more stable in testing, but doesn't guarantee they repeat.
+* **Graded on the answer alone.** No SQL runs, so there is no result check. A number passes when its headline figure is within tolerance. In a comparison between a model arm and a Genie arm, both are graded this way, so neither gets credit for evidence the other can't produce. The Genie arm's own pass rate still uses the result check.
+* **Outcomes.** A reply with text is `answered`. An empty reply, or none within **17. answer_budget_seconds**, is `no_answer`. Rate limits, 5xx and connection failures are retried as for Genie. A deprecated service is a `platform_error` and isn't retried.
+* **Tagged calls.** Every request carries the run, arm, case and repeat in the `Databricks-Ai-Gateway-Request-Tags` header. These tags let the run find its calls in `system.ai_gateway.usage` (see [Checking the evidence](#checking-the-evidence)).
+* **Fingerprint.** The manifest records a digest of the service's routing configuration and lists its destinations.
 
 ## The question CSV
 
@@ -134,7 +146,7 @@ Every try is logged with the attempt. Because scores leave platform errors out, 
 | Table | One row per | Holds |
 | --- | --- | --- |
 | `genie_eval_runs` | run | The run manifest (JSON) and the per-arm summary |
-| `genie_eval_attempts` | attempt | Arm, case, repeat, timing, outcome and its detail, every try, where the evidence came from (`stream`, `message` or `recovered_message`), conversation and message ids, executed SQL, statement ids, result previews (only with row reads on), final answer |
+| `genie_eval_attempts` | attempt | Arm, case, repeat, timing, outcome and its detail, every try, where the evidence came from (`stream`, `message`, `recovered_message` or `response`), conversation and message ids, executed SQL, statement ids, result previews (only with row reads on), final answer. For model-service arms, each call's request id, trace id, served model, HTTP status and token counts (`gateway_calls_json`) |
 | `genie_eval_grades` | attempt | Expected value, verdict, who graded it, detail |
 | `genie_eval_holdout_registry` | holdout event (append-only) | When the harness first saw each holdout question (by a hash of its question and phrasings) and when it was exposed, by whom and why. Exposed questions are scored as dev questions from then on |
 | `genie_eval_comparisons` | comparison | Baseline, challenger, difference, interval, decision, its basis and p-value, minimum detectable difference, the preregistered minimum improvement, claim scope and the reasons it was limited, notes, and the decision at each bound (`bounds_decision_json`) |
@@ -252,17 +264,21 @@ Each question opens a new Genie conversation. With **08. cleanup_policy = delete
 
 With **11. reconcile_query_history = true**, the run checks every statement id the API reported against `system.query.history` (filtered to the agents in the run and the run identity) and records any statement the API didn't report. Query history lags by about 10-15 minutes, so the cell waits up to **12. reconcile_wait_minutes**. A run without reconciliation is marked `indicative`.
 
+With the same setting, model-service calls are checked against `system.ai_gateway.usage`. Every call the run recorded must appear there with the same request id, HTTP status and token counts, and no other call may carry the run's tags. Usage rows arrive in batches, about 4-20 minutes late and out of time order. So the cell waits up to **12. reconcile_wait_minutes** before it counts a call as missing, and until then the result is `pending`. The result (`matched`, `pending`, `missing_calls` or `mismatch`) goes in the manifest under `evidence.gateway_usage_reconciled`. This checks the calls and their cost, not the answers, and doesn't change the claim scope. `02_rescore` doesn't re-check a `pending` result yet.
+
 ## What it reads, writes and sends
 
-* **Reads:** the question CSV, Genie Agent responses, each agent's definition and the Unity Catalog metadata of its tables (hashed, never stored), and, if enabled, `system.query.history`. It runs `truth_sql` and stores the result previews Genie returns **only when 07. allow_row_reads = true**. Those previews (up to 200 rows per query) are always read in memory, from the statement execution API, for the result check. Final answers are always stored, and can contain figures from your data.
+* **Reads:** the question CSV, Genie Agent responses, each agent's definition and the Unity Catalog metadata of its tables (hashed, never stored), and, if enabled, `system.query.history` and (for model-service arms) `system.ai_gateway.usage`. It runs `truth_sql` and stores the result previews Genie returns **only when 07. allow_row_reads = true**. Those previews (up to 200 rows per query) are always read in memory, from the statement execution API, for the result check. Final answers are always stored, and can contain figures from your data.
 * **Writes:** Genie conversations (deleted after capture by default), and the `genie_eval_*` tables in the output schema you choose (`01_review` and `02_rescore` append to `genie_eval_reviews`, `genie_eval_scores` and `genie_eval_judge_calibration` there). Nothing else.
-* **Sends to a model:** your questions go to the Genie targets you list. When **09. use_llm_judge = true**, the question, the rubric and the answer for `text` and `refusal` questions go to **10. judge_endpoint** through `ai_query`.
+* **Sends to a model:** your questions go to the Genie targets and model services you list. When **09. use_llm_judge = true**, the question, the rubric and the answer for `text` and `refusal` questions go to **10. judge_endpoint** through `ai_query`.
 
 ## Requirements
 
 | Feature | Permission needed | Without it |
 | --- | --- | --- |
 | Run against an agent (required) | `CAN_RUN` on each Genie Agent, and the data access a normal user of that agent has | The attempts fail |
+| Run against a model service | Permission to query each Unity Gateway model service | The attempts are platform errors |
+| Reconcile model-service calls | `SELECT` on `system.ai_gateway` | Leave reconciliation off |
 | Result check | Access to the statements Genie ran (the run identity's own) | Results are marked unavailable and the result check is skipped (recorded in the grading detail) |
 | Fingerprint definitions | `CAN_EDIT` on each Genie Agent, and access to its tables' metadata | Only the etag is recorded; comparisons across definitions are labelled `configured_system` |
 | Delete conversations | Owner of the conversations (the run identity) | Set `cleanup_policy = retain` |
@@ -277,7 +293,8 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 ## Roadmap
 
 * **Dedicated eval identity:** a preflight that confirms the run identity is clean, plus one run per persona to test that each user sees only what they should.
-* **More targets:** Genie One, and any agent served behind Unity Gateway or as an app endpoint, so the same question set can run against every way users reach your data.
+* **More targets:** Genie One, agents reached through MCP or served as app endpoints, and a baseline agent that writes its own SQL through a gateway model, so the same question set can run against every way users reach your data. Plain gateway model services are already supported (see [Targets](#targets)).
+* **Usage re-check:** `02_rescore` re-checks model-service calls that a run left `pending`.
 * **Ontology on/off comparison:** the same Genie One questions with and without learned knowledge, to isolate the ontology's effect from instructions and metric views.
 * **Pinned data:** Delta versions in the manifest, so `truth_sql` can be re-run on exactly the data a baseline saw.
 * **Feedback loop:** turn thumbs-down answers into *candidate* questions for steward review. Candidates never go straight into the holdout.
