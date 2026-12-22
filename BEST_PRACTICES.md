@@ -2,7 +2,7 @@
 
 Lessons from a proof of concept that made a multi-site retail business's commercial playbook answerable by Genie, end to end in Unity Catalog. The playbook was real; the data was a realistic synthetic simulation of it. Use this page as a checklist when you shape your own setup. The numbers quoted come from that POC and are there to show scale, not to set targets.
 
-**Start here:** run the [Genie Ontology Readiness Assessment](genie-readiness-notebook/) to get a baseline. If you have BI semantic models to bring across, use the [Semantic Migration Bootstrap](semantic-migration-bootstrap/). Build in waves, with explicit checks after each wave, and re-assess after every wave. Measure readiness; don't assume it.
+**Start here:** run the [Genie Ontology Readiness Assessment](genie-readiness-notebook/) to get a baseline. If you have BI semantic models to bring across, use the [Semantic Migration Bootstrap](semantic-migration-bootstrap/). If existing SQL or SSRS reports disagree on a KPI, settle its definition with the [KPI Conflict Reconciler](kpi-reconciler/) before you migrate it. Build in waves, with explicit checks after each wave, and re-assess after every wave. Measure readiness; don't assume it.
 
 ## 1. Data model
 
@@ -21,6 +21,7 @@ Lessons from a proof of concept that made a multi-site retail business's commerc
 ## 2. Semantics
 
 * **The business definition wins.** Keep a register of terms whose meaning collides between the business's own documents and the data. When they differ, change the data definition. In the POC, this register found a ratio whose denominator covered a different population from its numerator.
+* **Settle conflicting KPI definitions before you migrate them.** When several reports compute the same KPI differently, list every definition, name the cause of each difference (source, time window, filter, formula, grain) and, where you can, measure how much each cause moves the number. Then have a steward choose: keep one definition, or split the KPI into two clearly named ones. Record the decision and its rationale, and give each report that changes a reason. The most common definition isn't necessarily the right one, and migrating every variant just moves the argument into the metric views.
 * **Comment 100% of what the agent can see**, down to every metric view field and measure. LLM drafts are fine, but a person should review them before they're applied. Put the grain and the units in each object's comment.
 * **Certification is a human act.** Name a data steward for each domain. Don't write "CERTIFIED" into comments yourself; use a candidate tag until that steward signs off.
 * **Base hints on evidence.** Don't declare cardinality or `RELY` hints until profiling on real data supports them.
