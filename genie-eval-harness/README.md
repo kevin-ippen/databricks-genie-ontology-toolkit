@@ -125,8 +125,9 @@ Every try is logged with the attempt. Because scores leave platform errors out, 
 ## What you get
 
 * **Arms table:** pass rate with a 95% interval over questions (Wilson when every question scored 0 or 1, else BCa bootstrap; `ci_method` says which), holdout pass rate, consistency (share of questions with the same verdict on every repeat and phrasing), `repeat_disagreement` (share of questions where one phrasing got different verdicts across repeats: the run's own noise), phrasing sensitivity (of the `phrasing_questions` with at least two phrasings graded pass or fail, `phrasing_sensitivity` is the share whose phrasings get different majority verdicts, and `phrasing_spread` the mean gap between a question's best and worst phrasing pass rate), p50 and p95 latency (flagged below 20 samples; platform errors left out), SQL calls, the share of attempts per outcome, `pass_rate_platform_as_fail`, answers needing review.
-* **Comparisons:** paired by question, with the difference, its BCa 95% interval, the decision, the minimum detectable difference and the claim scope (see [Deciding whether a change helped](#deciding-whether-a-change-helped)).
-* **Categories:** pass rate per category, marked *reportable* only with at least **14. min_questions_per_category** distinct questions (default 15).
+* **Comparisons:** paired by question, with the difference, its BCa 95% interval, the decision, the minimum detectable difference, the claim scope, and, while answers still need review, the decision at each bound (see [Deciding whether a change helped](#deciding-whether-a-change-helped)).
+* **Categories:** pass rate per category, marked *reportable* only with at least **14. min_questions_per_category** distinct questions (default 15), and a paired comparison per category (see [Comparing categories](#comparing-categories)).
+* **Answers still needing review:** per arm, the pass rate with them counted as fails and as passes, and whether that range is settled.
 * **Failures:** every non-passing attempt on a dev question with the expected value, the grading detail and the answer. Holdout failures are counted but not shown (see [Holdout questions](#holdout-questions)). A second table lists each phrasing that failed at least once, with its pass rate over repeats and whether its question is phrasing-sensitive (sensitive questions first): a question that passes in one wording and fails in another usually needs a synonym or an instruction, not a new table.
 * **Saved outputs** (optional), appended to `output_schema`:
 
@@ -136,9 +137,10 @@ Every try is logged with the attempt. Because scores leave platform errors out, 
 | `genie_eval_attempts` | attempt | Arm, case, repeat, timing, outcome and its detail, every try, where the evidence came from (`stream`, `message` or `recovered_message`), conversation and message ids, executed SQL, statement ids, result previews (only with row reads on), final answer |
 | `genie_eval_grades` | attempt | Expected value, verdict, who graded it, detail |
 | `genie_eval_holdout_registry` | holdout event (append-only) | When the harness first saw each holdout question (by a hash of its question and phrasings) and when it was exposed, by whom and why. Exposed questions are scored as dev questions from then on |
-| `genie_eval_comparisons` | comparison | Baseline, challenger, difference, interval, decision, its basis and p-value, minimum detectable difference, the preregistered minimum improvement, claim scope and the reasons it was limited |
+| `genie_eval_comparisons` | comparison | Baseline, challenger, difference, interval, decision, its basis and p-value, minimum detectable difference, the preregistered minimum improvement, claim scope and the reasons it was limited, notes, and the decision at each bound (`bounds_decision_json`) |
+| `genie_eval_category_comparisons` | category per comparison | The same columns for one category, plus `categories_compared` and the adjusted `decision_alpha` |
 | `genie_eval_reviews` | review click (`01_review`) | Attempt, reviewer, verdict, note, why it was queued, what was shown, whether it was blind, the question's digest. Append-only |
-| `genie_eval_scores` | rescoring (`02_rescore`) | When and by whom, a digest of the grades and reviews used, and the summary, bounds, categories, comparisons and scope as JSON (judge calibration and notes inside `resolution_json`). Append-only |
+| `genie_eval_scores` | rescoring (`02_rescore`) | When and by whom, a digest of the grades and reviews used, and the summary, bounds, categories, comparisons and scope as JSON (judge calibration, notes, per-arm review scope and category comparisons inside `resolution_json`). Append-only |
 | `genie_eval_judge_calibration` | rescoring a judged run (`02_rescore`) | Per answer type: the calibration key, the runs pooled, whether the judge is calibrated, the statistics and the rule. Append-only |
 
 ## Holdout questions
@@ -170,7 +172,7 @@ People can also overrule an outcome (no answer in the budget or a Genie failure,
 * **Each pass rate three ways:** resolved only, unresolved counted as fail (lower bound), unresolved counted as pass (upper bound). A comparison's lower bound counts unresolved answers as fails for the challenger and passes for the baseline, its upper bound the reverse. Bounds are applied to each attempt before averaging within a question; platform errors stay out. A result is **settled** when its bounds are within 5 points.
 * **Checks itself:** with no reviews applied, the rescore must reproduce the summary the run saved, or it stops. (A run scored with another `eval_lib` version is rescored with a warning instead, since the numbers can move for that reason too.)
 * **Appends** one row to `genie_eval_scores` and never changes the run's rows. If grades, reviews and scoring code are the same as at the last rescore, nothing is appended.
-* **"Some answers still need review"** stays among the claim scope's downgrade reasons until every such answer is resolved.
+* **"Some answers still need review"** limits a claim only while resolving those answers could change it: a comparison until its decision is the same at both bounds, an arm's pass rate until its bounds are settled. Once they can't, the reason becomes a note ("4 answers still need review; the decision is no_detectable_difference at both bounds").
 
 ## Judge calibration
 
@@ -211,7 +213,7 @@ Downgrade reasons, listed under **Why the claim scope is limited** in the report
 
 * the run identity is a personal account, or its cleanliness wasn't verified;
 * the LLM judge graded some answers, its independence can't be verified, and it isn't calibrated against people for those answer types (see [Judge calibration](#judge-calibration));
-* some answers still need review (cleared by reviewing them in `01_review` and running `02_rescore`);
+* some answers still need review, and resolving them could change the result: for a comparison, its decision differs between the bounds; for the run, some arm's bounds are more than 5 points apart (cleared by reviewing them in `01_review` and running `02_rescore`);
 * query history reconciliation was skipped or found missing statements;
 * (comparisons only) the arms' platform error rates differ by more than 5 points;
 * (comparisons only) fewer than 20 distinct questions, or fewer than 30 (no customer-facing improved or worse), or a run that predates the preregistered decision rule;
@@ -229,7 +231,12 @@ Each comparison ends in one decision, fixed by a rule set before the run:
 * **`worse`:** any significant drop, even one smaller than the minimum. Missing a regression is the costlier mistake.
 * **`no_detectable_difference`:** not significant. Read it next to `mdd`, the smallest difference the comparison could have detected (80% power, from the observed spread of per-question differences). With 30 questions that is often 20 points or more, so "no detectable difference" is not "no effect".
 * **What decides:** below 30 questions, an exact sign-flip test on the per-question differences (two-sided, 5%; `p_value`); from 30, whether the BCa 95% interval excludes 0. The interval is always shown, but only one of them decides, so the report never gives two answers.
-* **Floors:** below 20 questions a comparison is shown but downgraded; below 30 it gets a decision but is `indicative`, so no customer-facing improved or worse. Categories show pass rates only; they aren't compared yet.
+* **Floors:** below 20 questions a comparison is shown but downgraded; below 30 it gets a decision but is `indicative`, so no customer-facing improved or worse.
+* **Answers still needing review:** the decision is also made at both bounds (unresolved answers counted against the challenger, then for it). If the two agree, the decision stands and the answers are only noted; if they differ, the comparison is `indicative` until they are reviewed.
+
+### Comparing categories
+
+Each comparison is repeated per category, paired by question, on dev questions only (holdout questions are left out; retired ones count as dev). Testing many categories at 5% would turn up an `improved` or `worse` one by chance, so each is decided at `decision_alpha` = 0.05 divided by the number of categories with at least 2 questions scored by both arms, and its interval covers 1 - `decision_alpha`. The overall floors apply per category: with fewer than 20 questions a category is `indicative`, and few categories reach 30. Treat a category result as a pointer to where to look, not a claim, unless the question set was built with enough questions per category.
 
 For the run-to-run noise floor, run the same arms twice with nothing changed: that comparison is labelled `repeatability`, and its difference is what to quote alongside other comparisons. Runs saved before the decision rule existed are rescored with the reason "decision rule not preregistered".
 
