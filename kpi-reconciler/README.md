@@ -94,10 +94,10 @@ To use a draft, review it, then create the metric view yourself (`CREATE VIEW ..
 
 ## Known limits
 
-* `UNION` queries are not compared.
+* `UNION` and `UNION ALL`: each branch is compared as its own KPI version (CTEs written before the UNION reach every branch). `INTERSECT`, `EXCEPT` and a UNION that mixes `UNION` with `UNION ALL` are recorded as unsupported.
 * Lineage stops at temporary tables (`#t`); map the temp table itself if you want to measure it.
-* Definitions that read a CTE, a derived table or a subquery, or that filter with `HAVING`, are compared but not measured.
-* SSRS: `ReportItems`, `RunningValue`, `Code`, `Globals` and `Lookup` expressions, group-level filters and expression-based or stored-procedure datasets are not read. Headers that span columns are matched approximately.
+* `02_measure` rebuilds a definition that reads one CTE or derived table when that is a plain SELECT over base tables and the KPI uses its columns unchanged (or its aggregates directly). It does not measure a chain of CTEs, a CTE joined to other tables, one that renames or computes the columns the KPI uses, a KPI that re-aggregates an aggregate or counts grouped rows, a body with `DISTINCT`, `TOP`/`LIMIT` or a window, or any `HAVING` filter. Those are compared but not measured, with the reason.
+* SSRS: `ReportItems`, `RunningValue`, `Code`, `Globals` and `Lookup` expressions and expression-based or stored-procedure datasets are not read. Group-level filters are read as applying to the whole data region (exact for a single-group table, approximate otherwise); a filter on an aggregate is a `HAVING` and is not measured. Headers that span columns are matched approximately.
 * A filter on a run-time date parameter is reported as `time_window`.
 * `values_agree` holds for the data and slice you measured, not in general.
 
