@@ -282,4 +282,6 @@ With **11. reconcile_query_history = true**, the run checks every statement id t
 * **Pinned data:** Delta versions in the manifest, so `truth_sql` can be re-run on exactly the data a baseline saw.
 * **Feedback loop:** turn thumbs-down answers into *candidate* questions for steward review. Candidates never go straight into the holdout.
 * **Scheduling:** run the same set nightly as a job and alert on regressions.
-* **Decision rule at both bounds:** dropping the "needs review" downgrade when the decision is the same with unresolved answers counted either way.
+* **Judge calibration on holdout questions:** a calibration queue for judged holdout answers, labelled only by reviewers who don't tune the agents, so a run's holdout questions can calibrate the judge without being retired.
+* **Sealed holdout key:** the holdout answers in a separate file only the dedicated eval identity can read, so people tuning the agents never see them. Needs the dedicated eval identity first.
+* **MLflow review queues:** an optional reviewer front end for `01_review` (a beta feature in Databricks), synced back to `genie_eval_reviews`, which stays the record. Traces sent to a queue carry no arm, mode or run label, so reviews stay blind.
